@@ -54,7 +54,7 @@ names this flag.
 | Part | X11 | Wayland |
 |---|---|---|
 | Full screen (default) | root window, RandR monitors | ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |
-| Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window); the picked window must match one of the target's windows (AT-SPI size) before the first frame, every 5 s and on every resize, or capture stops for good |
+| Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window); the picked window must match one of the target's windows (AT-SPI size), and no other app's window or monitor may share that size, before the first frame, every 5 s and on every resize, or capture stops for good |
 | Password manager windows (desktop apps) | the visible part blacked out of every frame, full screen and Private mode, by /proc name, executable or WM_CLASS, and the KDE wallet daemon's "KDE Wallet" and Seahorse's "Passwords and Keys" by exact WM_NAME (`privacy::is_password_manager`); a managed, non-32-bit window above covers it (`privacy::visible_vaults`); the list is read before and after each grab; `--show-password-managers` turns it off | not hidden: the portal hands over finished frames and lists no windows |
 | Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read (listed by role and frame only); full-screen runs never touch AT-SPI | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
@@ -99,8 +99,14 @@ What has run where:
   target's showing top-level windows as AT-SPI reports them (a server-side
   title bar allowed). A wrong pick stops the run before any frame is sent; a
   target with no window AT-SPI can see is refused before the dialog. A size
-  match does not catch a wrong window of exactly the target's size; a
-  compositor that names window pids (Hyprland) can plug a stronger check in.
+  that another app's showing window (AT-SPI) or a monitor (full screen, or
+  maximised into its work area; RandR through XWayland) also has is refused,
+  since the pick cannot be told apart: un-maximise the target or give it a
+  size of its own. A stop holds for the rest of the run; restart to pick
+  again. A size match still does not catch a window of exactly the target's
+  size from an app AT-SPI cannot see; a compositor that names window pids
+  (Hyprland) can plug a stronger check in. Without XWayland, Private mode is
+  refused.
 
 The AppImage script remaps build paths in the binary (`--remap-path-prefix`),
 drops pip's `direct_url.json`, and fails if the home or repo path appears in
