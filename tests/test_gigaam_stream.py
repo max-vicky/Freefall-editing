@@ -1,6 +1,8 @@
 import asyncio
 import threading
 
+import pytest
+
 from freefall.audio.stream import Recording
 from freefall.audio.stt import voice_stays_local
 from freefall.audio.gigaam_stream import Speech
@@ -271,5 +273,98 @@ def test_voice_pipeline_splits_a_single_oversized_input_chunk():
         assert len(stt.streams) >= 2
         assert all(sum(map(len, stream.parts)) <= 16000 * 2 * 20 for stream in stt.streams)
         assert stt.transcribe_calls == 0
+
+    asyncio.run(run())
+
+
+class SpeakingStream(ChunkStream):
+    """A stream that already has text while the utterance is still going."""
+
+    async def feed(self, pcm, *, final=False):
+        if pcm:
+            self.parts.append(pcm)
+            self.text = "open my notes app"
+        return self.text
+
+
+class SpeakingSTT(StreamingSTT):
+    def create_stream(self, rate):
+        stream = SpeakingStream(rate)
+        self.streams.append(stream)
+        return stream
+
+
+def _stream_chunks(entered):
+    speech = b"\x10\x20" * (16000 * 150 // 1000)
+    silence = bytes(16000 * 600 // 1000 * 2)
+    cut = 16000 * 60 // 1000 * 2
+
+    async def chunks():
+        yield speech[:cut], 16000
+        yield speech[cut:], 16000
+        await entered.wait()
+        yield silence, 16000
+
+    return chunks()
+
+
+def test_stream_intent_callback_failure_does_not_stop_the_utterance():
+    async def run():
+        entered = asyncio.Event()
+        finals = []
+
+        async def intents(_text):
+            entered.set()
+            raise RuntimeError("intent callback failed")
+
+        async def on_final(text):
+            finals.append(text)
+
+        stt = SpeakingSTT()
+        pipe = VoicePipeline(
+            stt,
+            decider=None,
+            partial_every_s=0,
+            min_words_for_intent=1,
+            on_intent=intents,
+            on_final=on_final,
+        )
+        events = await asyncio.wait_for(pipe.run(_stream_chunks(entered)), 2)
+        assert [e.kind for e in events if e.kind != "partial"] == ["intent", "final"]
+        assert finals == ["open my notes app"]
+        assert stt.streams[0].closed
+
+    asyncio.run(run())
+
+
+def test_stream_cancelled_run_cancels_pending_intent_callback_and_closes_stream():
+    async def run():
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def intents(_text):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        stt = SpeakingSTT()
+        pipe = VoicePipeline(
+            stt,
+            decider=None,
+            partial_every_s=0,
+            min_words_for_intent=1,
+            on_intent=intents,
+        )
+        task = asyncio.create_task(pipe.run(_stream_chunks(entered)))
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        assert cancelled.is_set()
+        assert stt.streams[0].closed
 
     asyncio.run(run())
