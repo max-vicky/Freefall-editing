@@ -245,7 +245,7 @@ if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
 # transcribes here with whisper:small and friends, no hosted speech key.
 & $Python -I -B -c "import onnxruntime, onnx_asr, numpy; print('local speech ok')"
 if ($LASTEXITCODE -ne 0) { throw "the staged brain cannot import its on-device speech packages" }
-# The launchers: freefall.cmd (the Start menu entry) starts the brain through
+# The launchers: freefall.cmd (the console entry point) starts the brain through
 # freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
 # new program ships. Written with CRLF line ends: cmd can miss a `goto` label

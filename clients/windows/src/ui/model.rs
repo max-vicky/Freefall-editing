@@ -556,6 +556,11 @@ impl Model {
             }
             SessionEvent::Label { label, detail } => {
                 let s = BuddyState::from_label(&label);
+                // The brain also calls its idle command loop "Listening".
+                // Only the local capture state can turn on the mic indicator.
+                if s == BuddyState::Listening && !self.listening && !self.live {
+                    return;
+                }
                 if self.current.is_some() || self.live || s != BuddyState::Idle {
                     let text = detail
                         .filter(|d| !d.trim().is_empty())
@@ -970,6 +975,20 @@ mod tests {
         for (i, e) in events.into_iter().enumerate() {
             m.apply(e, i as f64, 1_000_000 + i as i64);
         }
+    }
+
+    #[test]
+    fn idle_brain_does_not_light_the_microphone() {
+        let mut m = Model::new("Ctrl+Space", true, vec![]);
+        let listening = || SessionEvent::Label {
+            label: "Listening".into(),
+            detail: None,
+        };
+        m.apply(listening(), 0., 0);
+        assert_ne!(m.buddy, BuddyState::Listening);
+        m.listening = true;
+        m.apply(listening(), 1., 1);
+        assert_eq!(m.buddy, BuddyState::Listening);
     }
 
     #[test]
