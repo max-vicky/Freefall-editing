@@ -233,6 +233,10 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
+# On-device speech (the local-stt extra, as in the macOS DMG): push to talk
+# transcribes here with whisper:small and friends, no hosted speech key.
+& $Python -I -B -c "import onnxruntime, onnx_asr, numpy; print('local speech ok')"
+if ($LASTEXITCODE -ne 0) { throw "the staged brain cannot import its on-device speech packages" }
 # The launchers: freefall.cmd (the Start menu entry) starts the brain through
 # freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
