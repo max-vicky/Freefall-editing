@@ -14,6 +14,20 @@ const INNER: f32 = WIDTH - 2.0 * PAD;
 /// Lay out the popover. `now` is the app clock (for the elapsed time and
 /// the pulsing step), `unix` the wall clock (for "5 m" ago).
 pub fn layout(m: &Model, p: &Palette, ms: &dyn Measure, now: f64, unix: i64) -> Scene {
+    layout_in(m, p, ms, now, unix, f32::INFINITY, &mut 0.0)
+}
+
+/// CommandBox.reserve and PopoverView.activity. The native editor, mode
+/// switch and footer stay fixed when the activity list needs to scroll.
+pub fn layout_in(
+    m: &Model,
+    p: &Palette,
+    ms: &dyn Measure,
+    now: f64,
+    unix: i64,
+    max_height: f32,
+    scroll: &mut f32,
+) -> Scene {
     let mut s = Scene {
         width: WIDTH,
         ..Scene::default()
@@ -41,16 +55,40 @@ pub fn layout(m: &Model, p: &Palette, ms: &dyn Measure, now: f64, unix: i64) -> 
         y = update_notice(&mut s, m, p, ms, note, y + 6.0);
     }
     y = mode(&mut s, m, p, ms, y + 10.0) + 12.0;
-    if let Some(a) = m.answer.as_deref() {
+    let activity = |s: &mut Scene, mut y: f32| {
+        if let Some(a) = m.answer.as_deref() {
+            s.hline(y, 0.0, WIDTH, p.hairline);
+            y = answer_card(s, m, p, ms, a, y + PAD) + PAD;
+        }
+        if m.current.is_some() {
+            s.hline(y, 0.0, WIDTH, p.hairline);
+            y = now_card(s, m, p, ms, now, y + PAD) + PAD;
+        }
         s.hline(y, 0.0, WIDTH, p.hairline);
-        y = answer_card(&mut s, m, p, ms, a, y + PAD) + PAD;
+        recent(s, m, p, ms, unix, y + PAD) + PAD
+    };
+    let top = y;
+    let op_start = s.ops.len();
+    let hit_start = s.hits.len();
+    y = activity(&mut s, top);
+    let natural = y;
+    const FOOTER: f32 = 9.0 + 15.0 + 9.0;
+    let bottom = y.min((max_height - FOOTER).max(top + 32.0));
+    *scroll = scroll.clamp(0.0, y - bottom);
+    if bottom < y {
+        s.ops.truncate(op_start);
+        s.hits.truncate(hit_start);
+        s.push(Op::Clip(Some(Rect::new(0.0, top, WIDTH, bottom - top))));
+        activity(&mut s, top - *scroll);
+        s.push(Op::Clip(None));
+        for (r, _) in &mut s.hits[hit_start..] {
+            let end = r.bottom().min(bottom);
+            r.y = r.y.max(top);
+            r.h = (end - r.y).max(0.0);
+        }
+        y = bottom;
     }
-    if m.current.is_some() {
-        s.hline(y, 0.0, WIDTH, p.hairline);
-        y = now_card(&mut s, m, p, ms, now, y + PAD) + PAD;
-    }
-    s.hline(y, 0.0, WIDTH, p.hairline);
-    y = recent(&mut s, m, p, ms, unix, y + PAD) + PAD;
+    s.content_height = (natural + FOOTER).ceil();
     s.hline(y, 0.0, WIDTH, p.hairline);
     y = footer(&mut s, m, p, ms, y + 9.0) + 9.0;
     s.height = y.ceil();
@@ -694,6 +732,35 @@ mod tests {
             0,
         );
         m
+    }
+
+    #[test]
+    fn activity_scroll_preserves_the_editor_and_footer() {
+        let mut m = model();
+        m.answer = Some("a long answer ".repeat(50));
+        let p = Palette::light();
+        let full = layout(&m, &p, &Estimate, 0., 0);
+        for scale in [1.0_f32, 1.25, 1.50, 2.0] {
+            let limit = (900.0 / scale - 48.0).floor();
+            let mut scroll = 0.;
+            let start = layout_in(&m, &p, &Estimate, 0., 0, limit, &mut scroll);
+            scroll = 10000.;
+            let end = layout_in(&m, &p, &Estimate, 0., 0, limit, &mut scroll);
+            assert!(end.height <= limit);
+            assert_eq!(start.field, end.field);
+            assert_eq!(full.field, end.field);
+            assert_eq!(end.height, start.height);
+            assert_eq!(end.hit(WIDTH - 20.0, end.height - 16.0), Some(Hit::Quit));
+            if full.height > limit {
+                assert!(scroll > 0.);
+                assert!(
+                    end.hits
+                        .iter()
+                        .filter(|(_, h)| *h == Hit::DismissAnswer)
+                        .all(|(r, _)| r.h == 0.0 || r.y > start.field.unwrap().bottom())
+                );
+            }
+        }
     }
 
     #[test]

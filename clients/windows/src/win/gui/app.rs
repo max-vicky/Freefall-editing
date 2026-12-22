@@ -183,6 +183,8 @@ struct App {
     win_event_hook: HWINEVENTHOOK,
     /// Popover bottom edge when it opens above the taskbar (kept as it grows).
     anchor_bottom: Option<i32>,
+    activity_scroll: f32,
+    max_height: f32,
     shown_at: Instant,
     /// Accounts with a key in Credential Manager.
     saved_keys: Vec<&'static str>,
@@ -456,6 +458,8 @@ unsafe fn setup() -> Result<(), String> {
             tray_state: None,
             win_event_hook,
             anchor_bottom: None,
+            activity_scroll: 0.0,
+            max_height: f32::INFINITY,
             shown_at: Instant::now(),
             saved_keys: Vec::new(),
             brain_fingerprint: None,
@@ -840,6 +844,8 @@ impl App {
                 .unwrap_or(cursor);
             let (work, _) = system::monitor_at(at);
             self.scale = system::scale_at(at);
+            self.max_height = ((work.bottom - work.top) as f32 / self.scale - 48.0).floor();
+            self.activity_scroll = 0.0;
             self.relayout_scene();
             let w = (popover::WIDTH * self.scale).ceil() as i32;
             let h = (self.scene.height * self.scale).ceil() as i32;
@@ -878,7 +884,15 @@ impl App {
     }
 
     fn relayout_scene(&mut self) {
-        self.scene = popover::layout(&self.model, &self.palette, &self.renderer, self.now(), unix_now());
+        self.scene = popover::layout_in(
+            &self.model,
+            &self.palette,
+            &self.renderer,
+            self.now(),
+            unix_now(),
+            self.max_height,
+            &mut self.activity_scroll,
+        );
     }
 
     /// Lay out again, resize the window to fit, place the ask field, repaint.
@@ -1049,6 +1063,7 @@ impl App {
     }
 
     fn start_task(&mut self, text: String) {
+        self.activity_scroll = 0.0;
         self.start_task_in(text, None, false);
     }
 
@@ -2130,6 +2145,12 @@ unsafe extern "system" fn popover_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             a.on_events();
             LRESULT(0)
         }),
+        WM_MOUSEWHEEL => with_app(|a| {
+            let delta = ((wparam.0 >> 16) & 0xffff) as i16 as f32 / 120.0 * 40.0;
+            a.activity_scroll -= delta;
+            a.relayout();
+            LRESULT(0)
+        }),
         WM_APP_SUBMIT => with_app(|a| {
             a.submit();
             LRESULT(0)
@@ -2245,6 +2266,18 @@ unsafe extern "system" fn popover_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         .flatten(),
         WM_DPICHANGED => with_app(|a| {
             a.scale = ((wparam.0 & 0xFFFF) as f32 / 96.0).max(1.0);
+            if lparam.0 != 0 {
+                // SAFETY: WM_DPICHANGED supplies the recommended window rectangle.
+                let rect = unsafe { *(lparam.0 as *const RECT) };
+                let (work, _) = system::monitor_at(POINT {
+                    x: rect.left,
+                    y: rect.top,
+                });
+                a.max_height = ((work.bottom - work.top) as f32 / a.scale - 48.0).floor();
+                if a.anchor_bottom.is_some() {
+                    a.anchor_bottom = Some(work.bottom - (12.0 * a.scale).round() as i32);
+                }
+            }
             a.relayout();
             LRESULT(0)
         }),

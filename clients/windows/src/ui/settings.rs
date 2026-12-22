@@ -14,7 +14,7 @@ use super::theme::{Font, Palette, Rgba, ThemeMode, hex, radius};
 
 pub const WIDTH: f32 = 700.0;
 pub const HEIGHT: f32 = 520.0;
-const SIDEBAR: f32 = 176.0;
+const SIDEBAR: f32 = 170.0;
 
 pub const TABS: [&str; 7] = ["General", "Voice", "Models", "Safety", "Shortcuts", "Privacy", "About"];
 
