@@ -454,19 +454,19 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
     if app_provider:
         account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
         if account is None:
-            lines.append(f"Freefall.app uses {app_provider}, which needs no key.")
+            lines.append(f"KOREV Vox.app uses {app_provider}, which needs no key.")
         elif app_key_saved:
             lines.append(
-                f"Freefall.app uses {app_provider}. Its key {account} is saved in the Keychain and goes "
+                f"KOREV Vox.app uses {app_provider}. Its key {account} is saved in the Keychain and goes "
                 "only to the brain the app starts. A brain you start here reads this terminal instead."
             )
         elif app_key_saved is False:
             lines.append(
-                f"FAIL: Freefall.app uses {app_provider}, but no {account} is saved in the app yet, so every "
-                "request in the app fails. Paste it in Freefall > Settings > Models."
+                f"FAIL: KOREV Vox.app uses {app_provider}, but no {account} is saved in the app yet, so every "
+                "request in the app fails. Paste it in KOREV Vox > Settings > Models."
             )
         else:
-            lines.append(f"Freefall.app uses {app_provider}; could not check the Keychain for {account}.")
+            lines.append(f"KOREV Vox.app uses {app_provider}; could not check the Keychain for {account}.")
     return lines
 
 
@@ -532,7 +532,7 @@ def all_good_line(has_app: bool, terminal_ready: bool) -> str:
     back to granting the terminal."""
     if not has_app:
         return f"All good. Try a safe dry run: {CLI_TRY}"
-    line = "All good. Try a request in Freefall.app: hold the talk shortcut, or click its menu bar icon and type."
+    line = "All good. Try a request in KOREV Vox.app: hold the talk shortcut, or click its menu bar icon and type."
     if terminal_ready:
         line += f" From this terminal: {CLI_TRY}"
     return line
@@ -579,7 +579,7 @@ def _model_fixes(
             "No model is reachable: no API key in the environment and no local server running. Pick one: "
             "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
             "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
-            "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
+            "Using the app instead? Paste the key in KOREV Vox.app > Settings > Models; the app hands it "
             "only to the brain it starts, not to this terminal. To try it with no model at all: "
             "freefall run --provider fake:demo --text hi"
         )
@@ -593,7 +593,7 @@ def _model_fixes(
         fix = f"The configured model {cfg.provider} needs {env}, which is not set. Set {env} in your environment{hint}."
         app_name = app[0]
         if app_name and APP_PROVIDERS.get(app_name.lower()) != key_vendor:
-            fix += f" This is only for a brain you start in this terminal: Freefall.app uses {app_name}."
+            fix += f" This is only for a brain you start in this terminal: KOREV Vox.app uses {app_name}."
         fixes.append(fix)
     elif vendor in LOCAL_SERVERS and vendor not in local_up:
         name, start = LOCAL_SERVERS[vendor]
@@ -614,8 +614,8 @@ def _model_fixes(
     app_account = KEY_ENV_FOR.get(APP_PROVIDERS.get((app_name or "").lower(), ""))
     if app_name and app_account and app_key_saved is False:
         fixes.append(
-            f"Freefall.app uses {app_name}, which needs {app_account}, but none is saved in the app, so "
-            f"every request in the app fails. Paste the key in Freefall > Settings > Models, or pick "
+            f"KOREV Vox.app uses {app_name}, which needs {app_account}, but none is saved in the app, so "
+            f"every request in the app fails. Paste the key in KOREV Vox > Settings > Models, or pick "
             "Local there to use Ollama on this Mac with no key."
         )
 
@@ -827,7 +827,7 @@ def cmd_doctor(args) -> int:
     if sys.platform == "win32":
         how = "start with freefall serve"
     else:
-        how = "Freefall.app starts one by itself; by hand: freefall serve"
+        how = "KOREV Vox.app starts one by itself; by hand: freefall serve"
     print_report("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"), rest="  ")
     failed_pings = []
     if args.ping:
@@ -855,7 +855,7 @@ def cmd_doctor(args) -> int:
     if has_app:
         # Not fixes: turning these on helps only `freefall run` in this terminal, never Freefall.app.
         for fix in terminal_permission_fixes(perms, _host_app()):
-            print(f"\nNote (only for freefall run in this terminal, Freefall.app does not need it): {fix}")
+            print(f"\nNote (only for freefall run in this terminal, KOREV Vox.app does not need it): {fix}")
     if failed_pings:
         fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
     if point_fix:

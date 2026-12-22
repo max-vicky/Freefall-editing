@@ -212,7 +212,7 @@ def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
 
     assert selected_key_report(Config(provider="fake:demo"), *app_selection(_Run("Demo", True))) == [
         "Selected model: fake:demo (needs no key)",
-        "Freefall.app uses Demo, which needs no key.",
+        "KOREV Vox.app uses Demo, which needs no key.",
     ]
     assert app_selection(_Run(None, True)) == (None, None)  # app never opened
 
