@@ -59,14 +59,18 @@ $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".c
 $PreviousRustFlags = $env:RUSTFLAGS
 try {
   $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --bin freefall-app
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
-Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
-& $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\freefall-windows.exe")
-if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above)" }
+$Target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "clients\target" }
+foreach ($Binary in @("freefall-windows.exe", "freefall-app.exe")) {
+  $File = Join-Path $Stage "bin\$Binary"
+  Copy-Item -LiteralPath (Join-Path $Target "release\$Binary") -Destination $File
+  & $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports $File
+  if ($LASTEXITCODE -ne 0) { throw "$Binary needs a Visual C++ runtime DLL (see above)" }
+}
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"

@@ -54,13 +54,14 @@ def good() -> dict:
             f("fBinBrain", "cBinBrain", "ijkl.cmd|freefall-brain.cmd"),
             f("fExe", "cExe", "mnop.exe|freefall-windows.exe"),
             f("fPy", "cPy", "python.exe"),
+            f("fGui", "cExe", "freefall-app.exe"),
         ],
         "Shortcut": [
             {
                 "Shortcut": "FreefallStart",
                 "Directory_": "ProgramMenuFolder",
                 "Name": "Freefall",
-                "Target": "[INSTALLFOLDER]freefall.cmd",
+                "Target": "[INSTALLFOLDER]bin\\freefall-app.exe",
             }
         ],
         "Environment": [{"Environment": "FreefallPath", "Name": "=-*PATH", "Value": "[~];[INSTALLFOLDER]bin"}],
@@ -81,7 +82,7 @@ def good() -> dict:
 def v020() -> dict:
     """What the published v0.2.0 MSI holds: no launchers, Shortcut, Dialog or CustomAction table."""
     t = good()
-    t["File"] = [r for r in t["File"] if r["File"] not in ("fLaunch", "fBinBrain")]
+    t["File"] = [r for r in t["File"] if r["File"] not in ("fLaunch", "fBinBrain", "fGui")]
     for name in ("Shortcut", "Dialog", "CustomAction"):
         del t[name]
     t["InstallUISequence"] = [{"Action": "CostFinalize"}, {"Action": "ExecuteAction"}]
@@ -98,6 +99,7 @@ def test_the_v020_package_fails_on_every_missing_piece():
     found = "\n".join(check_msi.problems(v020()))
     for needle in (
         "no freefall.cmd",
+        "no bin\\freefall-app.exe",
         "no bin\\freefall-brain.cmd",
         "no Shortcut table",
         "ExitDialog",
@@ -133,7 +135,7 @@ def test_each_missing_piece_fails(change, needle):
 
 def test_a_shortcut_to_the_file_key_and_a_dot_folder_pass():
     t = good()
-    t["Shortcut"][0]["Target"] = "[#fLaunch]"
+    t["Shortcut"][0]["Target"] = "[#fGui]"
     # "." adds no folder; "target:source" keeps the target.
     t["Directory"].append({"Directory": "dSame", "Directory_Parent": "INSTALLFOLDER", "DefaultDir": ".:src"})
     t["Component"][0]["Directory_"] = "dSame"
@@ -321,7 +323,7 @@ def test_the_build_links_the_c_runtime_in_and_checks_the_client():
     script = (ROOT / "clients/windows/packaging/build-msi.ps1").read_text(encoding="utf-8")
     flags = re.search(r'\$env:RUSTFLAGS = "([^"]*)"', script).group(1)
     assert "-C target-feature=+crt-static" in flags
-    copied = script.index('-Destination (Join-Path $Stage "bin")')
-    check = script.index('check_msi.py") imports (Join-Path $Stage "bin\\freefall-windows.exe")')
+    copied = script.index('-Destination $File')
+    check = script.index('check_msi.py") imports $File')
     assert copied < check < script.index("4/4 MSI")
-    assert 'throw "the client needs a Visual C++ runtime DLL' in script[check:]
+    assert 'throw "$Binary needs a Visual C++ runtime DLL' in script[check:]
