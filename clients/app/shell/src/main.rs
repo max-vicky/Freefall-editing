@@ -360,7 +360,15 @@ fn main() {
     let fake = std::env::args().any(|a| a == "--fake");
     let lang = Lang::from_env(&|k| std::env::var(k).ok());
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // First of all plugins: a second launch must exit before it adds a tray icon or takes the talk key.
+    #[cfg(windows)]
+    let builder = if fake {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_popover(app)))
+    };
+    let app = builder
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             boot,
