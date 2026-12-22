@@ -107,10 +107,15 @@ class OpenAICompatibleProvider:
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
             for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+                delta = choice.get("delta") or {}
+                text = delta.get("content")
                 if text:
                     self.timing.mark_token()
                     yield text
+                elif delta.get("reasoning_content") or delta.get("reasoning"):
+                    # DeepSeek-style `reasoning_content` or OpenRouter-style
+                    # `reasoning`: thinking out loud, not planner output.
+                    self.timing.reasoning_only = True
                 if choice.get("finish_reason") == "length":
                     self.timing.truncated = True
             usage = ev.get("usage")

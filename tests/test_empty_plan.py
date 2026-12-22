@@ -13,6 +13,9 @@ ROLE = 'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
 BLANK = 'data: {"choices":[{"delta":{"content":" \\t\\n"}}]}\n\n'
 COMMAND = 'data: {"choices":[{"delta":{"content":"done \\"ready\\""}}]}\n\n'
 USAGE = 'data: {"choices":[],"usage":{"prompt_tokens":7}}\n\n'
+USAGE_SPENT = 'data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2048}}\n\n'
+REASONING = 'data: {"choices":[{"delta":{"reasoning_content":"Let me look at the frame."}}]}\n\n'
+REASONING_OPENROUTER = 'data: {"choices":[{"delta":{"reasoning":"thinking"}}]}\n\n'
 EMPTY_AT_LIMIT = 'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
 END = "data: [DONE]\n\n"
 
@@ -45,6 +48,32 @@ def test_empty_plan_stops_without_sending_the_screen_again(monkeypatch, body):
     assert result.status == "error" and result.failed_model == "openai-compatible:test"
     assert result.error == "the planner returned no text"
     assert result.commands == 0
+
+
+@pytest.mark.parametrize("delta_key", ["reasoning_content", "reasoning"])
+def test_reasoning_only_reply_says_so_instead_of_sounding_broken(monkeypatch, delta_key):
+    # #2895: a reasoning model given a frame with nothing to act on can spend
+    # its whole budget reasoning and end the stream with no content at all.
+    body = f'data: {{"choices":[{{"delta":{{"{delta_key}":"thinking"}}}}]}}\n\n' + END
+    result = plan(monkeypatch, body)
+    assert result.status == "error"
+    assert result.error == (
+        "the planner returned no text (reasoning-only reply: the model reasoned but wrote no content)"
+    )
+    assert result.commands == 0
+
+
+def test_reasoning_only_reply_names_the_tokens_it_spent(monkeypatch):
+    result = plan(monkeypatch, REASONING + USAGE_SPENT + END)
+    assert result.status == "error"
+    assert result.error == (
+        "the planner returned no text (reasoning-only reply, 2048 tokens: the model reasoned but wrote no content)"
+    )
+
+
+def test_reasoning_before_text_still_completes(monkeypatch):
+    result = plan(monkeypatch, REASONING + REASONING_OPENROUTER + COMMAND + USAGE + END)
+    assert result.status == "done" and result.commands == 1 and result.summary == "ready"
 
 
 def test_text_can_follow_a_role_and_whitespace_and_end_with_usage(monkeypatch):

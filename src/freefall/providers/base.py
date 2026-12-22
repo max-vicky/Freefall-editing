@@ -173,6 +173,10 @@ class StreamTiming:
     # The reply stopped at the output token limit (max_tokens): its last
     # line may be cut in the middle, so the loop does not run it.
     truncated: bool = False
+    # The stream carried reasoning deltas but no content: reasoning models
+    # burn their whole budget thinking and still write nothing on a frame
+    # with nothing to act on. The loop names this instead of a broken pipe.
+    reasoning_only: bool = False
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

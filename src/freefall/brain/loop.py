@@ -2226,6 +2226,16 @@ class Brain:
                 elif not guard.text.strip() and not self._stopping():
                     # A stream of role or usage events can end normally. Sending
                     # the screen again with command feedback would waste a turn.
+                    # Reasoning models can also end normally after spending the
+                    # whole budget thinking: name that so it does not read as a
+                    # broken endpoint (#2895).
+                    timing = getattr(self.provider, "timing", None)
+                    spent = getattr(timing, "output_tokens", None)
+                    if getattr(timing, "reasoning_only", False):
+                        note = f"reasoning-only reply, {spent} tokens: " if spent else "reasoning-only reply: "
+                        raise ProviderError(
+                            f"the planner returned no text ({note}the model reasoned but wrote no content)"
+                        )
                     raise ProviderError("the planner returned no text")
                 elif getattr(getattr(self.provider, "timing", None), "truncated", False) and parser.buffer.strip():
                     # The reply stopped at the token limit in the middle of a
