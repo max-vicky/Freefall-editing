@@ -1273,8 +1273,8 @@ const ZH: &[(&str, &str)] = &[
         "发送、删除、付款或输入密码前先询问",
     ),
     (
-        "Everything else runs without asking. Off: Freefall never asks.",
-        "其他操作直接执行。关闭后 Freefall 不再询问。",
+        "Off: Freefall still asks before sensitive actions such as payments, signatures and entering passwords.",
+        "关闭后，付款、签名和输入密码等敏感操作仍需确认。",
     ),
     ("Countdown", "倒计时"),
     (

@@ -951,12 +951,12 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
             section!("Safety", {
                 f.row(
                     "Ask before sending, deleting, paying or entering a password",
-                    Some("Everything else runs without asking. Off: Freefall never asks."),
+                    Some("Off: Freefall still asks before sensitive actions such as payments, signatures and entering passwords."),
                     Trailing::Switch(settings.confirm_risky, Some(Setting::ConfirmRisky)),
                 );
                 f.row(
                     "Countdown",
-                    Some("How long a confirmation waits. If you don't choose Do it now, Freefall does not do it."),
+                    Some("How long a confirmation waits. If you don't choose Now, Freefall does not do it."),
                     Trailing::Controls(vec![
                         Ctl::Button {
                             text: "-",
@@ -1334,6 +1334,7 @@ mod tests {
         };
         let s = layout(&Settings::default(), &m, &facts(), &v, &Palette::dark(), &Estimate);
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::DriveConsent)));
+        assert!(s.texts().iter().any(|t| t.contains("still asks")));
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::ConfirmRisky)));
     }
 

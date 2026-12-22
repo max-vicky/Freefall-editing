@@ -640,26 +640,36 @@ impl App {
     }
 
     pub(super) fn refresh_speech_models(&mut self) {
-        if system::is_fake() {
-            return;
-        }
         self.speech_install.begin_refresh();
-        let Some((py, flags)) = self.brain_python() else { return };
+        let Some((py, flags)) = self.brain_python() else {
+            self.speech_install.feed_status("needs-runtime");
+            return;
+        };
         let tx = self.bg_tx.clone();
         let hwnd = self.popover.0 as isize;
         std::thread::spawn(move || {
-            let out = Command::new(&py)
+            let mut cmd = Command::new(py);
+            if system::is_fake() {
+                // Query only the empty fixture profile. Downloads remain disabled.
+                system::isolate_fake_child(&mut cmd);
+            }
+            let out = cmd
                 .args(&flags)
                 .args(["-m", "freefall.cli", "speech-model", "status"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
-            if let Ok(o) = out {
-                for line in String::from_utf8_lossy(&o.stdout).lines() {
-                    let _ = tx.send(BgMsg::SpeechStatus(line.to_string()));
-                }
-                unsafe {
-                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
-                }
+            let lines = out
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "needs-runtime".into());
+            for line in lines.lines() {
+                let _ = tx.send(BgMsg::SpeechStatus(line.to_owned()));
+            }
+            // SAFETY: wake the GUI thread after queuing the status records.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
             }
         });
     }
