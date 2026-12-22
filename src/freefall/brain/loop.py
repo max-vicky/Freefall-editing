@@ -287,6 +287,7 @@ GLOBAL_COMBOS = {
         {"option", "shift", "tab"},
         {"option", "f2"},
     ],
+    "android": [],
 }
 
 
