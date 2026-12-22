@@ -7,7 +7,7 @@ import pytest
 from freefall.config import Config, load_config, split_spec
 from freefall.decide import get_decider
 from freefall.providers import _http, get_provider
-from freefall.providers.base import Message, ProviderError
+from freefall.providers.base import Message, ProviderError, blip_delay
 from freefall.types import Frame
 
 FRAME = Frame(b"jpg", 4, 2, 0.0)
@@ -481,3 +481,117 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_anthropic_mid_stream_error_event_is_a_blip_with_its_retry_after(mock, monkeypatch):
+    """A stream that already started can fail with an `error` event: no HTTP
+    status, no headers to read a Retry-After from. The event's type maps to
+    the status the same failure would have had up front, and the wait comes
+    out of the message text, so blip_delay can plan the turn once more."""
+    mock(
+        lambda r: sse(
+            [
+                {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "click"}},
+                {
+                    "type": "error",
+                    "error": {"type": "rate_limit_error", "message": "Rate limit exceeded. Retry-after: 60 seconds."},
+                },
+            ]
+        )
+    )
+    provider = get_provider("anthropic:test-model", cfg_with(monkeypatch, ANTHROPIC_API_KEY="fake-test-key"))
+    with pytest.raises(ProviderError) as e:
+        collect(provider, images=())
+    assert e.value.status == 429 and e.value.retry_after == 60
+    assert blip_delay(e.value) == 5  # the honoured wait is capped at BLIP_MAX_WAIT_S
+    assert provider.timing.done_at is None
+
+
+def test_anthropic_overloaded_error_event_is_a_blip(mock, monkeypatch):
+    mock(lambda _: sse([{"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}]))
+    provider = get_provider("anthropic:test-model", cfg_with(monkeypatch, ANTHROPIC_API_KEY="fake-test-key"))
+    with pytest.raises(ProviderError) as e:
+        collect(provider, images=())
+    assert e.value.status == 529 and e.value.retry_after is None
+    assert blip_delay(e.value) == 1.0
+
+
+def test_anthropic_error_event_without_a_known_status_is_not_a_blip(mock, monkeypatch):
+    mock(
+        lambda _: sse(
+            [{"type": "error", "error": {"type": "invalid_request_error", "message": "max_tokens too large"}}]
+        )
+    )
+    provider = get_provider("anthropic:test-model", cfg_with(monkeypatch, ANTHROPIC_API_KEY="fake-test-key"))
+    with pytest.raises(ProviderError) as e:
+        collect(provider, images=())
+    assert e.value.status is None and blip_delay(e.value) is None
+    assert "invalid_request_error" in str(e.value) and "max_tokens too large" in str(e.value)
+
+
+def test_custom_endpoint_needs_no_key(mock, monkeypatch):
+    """A gateway replaces the company's own API: no key saved is not an error
+    to refuse up front; the request goes out and the gateway's 401 is the
+    answer if it wants a key. The company's own API still requires one."""
+    for vendor, spec, events in [
+        (
+            "anthropic",
+            "anthropic:m",
+            [
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "ok"}},
+                {"type": "message_stop"},
+            ],
+        ),
+        (
+            "deepseek",
+            "deepseek:m",
+            [{"choices": [{"delta": {"content": "ok"}}], "choices_index": 0}],
+        ),
+        (
+            "gemini",
+            "gemini:m",
+            [{"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}],
+        ),
+        (
+            "openrouter",
+            "openrouter:a/b",
+            [{"choices": [{"delta": {"content": "ok"}}]}],
+        ),
+    ]:
+        seen = mock(lambda r, events=events: sse(events))
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+        monkeypatch.delenv("CLAUDE_API_KEY", raising=False)
+        cfg = cfg_with(monkeypatch, **{f"FREEFALL_{vendor.upper()}_BASE_URL": "http://127.0.0.1:9/v1"})
+        p = get_provider(spec, cfg)
+        assert "".join(collect(p)) == "ok", vendor
+        headers = seen[0].headers
+        assert "x-api-key" not in headers and "authorization" not in headers, vendor
+
+
+def test_openai_responses_custom_endpoint_needs_no_key(monkeypatch):
+    """The OpenAI Responses wire too: a gateway may need no key of its own."""
+    from unittest.mock import patch
+
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        events = [
+            {"type": "response.output_text.delta", "delta": "ok"},
+            {"type": "response.completed", "response": {"usage": {}}},
+        ]
+        body = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+        return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    cfg = cfg_with(monkeypatch, FREEFALL_OPENAI_BASE_URL="http://127.0.0.1:9/v1")
+    with patch("httpx.AsyncClient", return_value=client):
+        p = get_provider("openai:gpt-x", cfg)
+        assert "".join(collect(p)) == "ok"
+    assert "authorization" not in seen[0].headers

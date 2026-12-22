@@ -14,7 +14,7 @@ import pytest
 
 from freefall.decide.fake import FakeDecider
 from freefall.providers import _http
-from freefall.providers.base import ProviderError, blip_delay, next_step, parse_retry_after
+from freefall.providers.base import ProviderError, blip_delay, next_step, parse_retry_after, retry_after_from_text
 from test_brain import _clicks, _live
 from test_unreadable_reply_retry import Planner, turn_of
 
@@ -66,6 +66,24 @@ def test_retry_after_is_honoured_up_to_five_seconds():
     assert parse_retry_after("7") == 7 and parse_retry_after(" 1.5 ") == 1.5
     assert parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT") is None and parse_retry_after("-1") is None
     assert parse_retry_after(None) is None
+
+
+@pytest.mark.parametrize(
+    "text, seconds",
+    [
+        ("Rate limit exceeded. Retry-after: 60 seconds.", 60),
+        ("Overloaded. Retry-After: 3s", 3),
+        ("Please retry after 2.5 seconds", 2.5),
+        ("no wait named here", None),
+        (None, None),
+    ],
+)
+def test_retry_after_out_of_an_error_message(text, seconds):
+    """A mid-stream error event has no headers: the wait comes out of the
+    message text, in the shapes servers actually write."""
+    assert retry_after_from_text(text) == seconds
+    e = ProviderError("HTTP 429 from x", status=429, retry_after=retry_after_from_text(text))
+    assert blip_delay(e) == (min(5, seconds) if seconds is not None else 1.0)
 
 
 def test_two_blips_in_a_row_stop_with_a_next_step():

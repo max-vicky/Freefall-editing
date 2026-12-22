@@ -5,7 +5,16 @@ from __future__ import annotations
 from typing import AsyncIterator, Sequence
 
 from ._http import sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import (
+    Frame,
+    Message,
+    ProviderError,
+    STREAM_ERROR_STATUS,
+    StreamTiming,
+    ToolSpec,
+    key_required,
+    retry_after_from_text,
+)
 
 API_VERSION = "2023-06-01"
 
@@ -50,10 +59,12 @@ class AnthropicProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
-        if not self._key:
+        if not self._key and key_required("anthropic", self.base_url):
             raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
         self.timing = StreamTiming()
-        headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
+        headers = {"anthropic-version": API_VERSION, "content-type": "application/json"}
+        if self._key:
+            headers["x-api-key"] = self._key
         payload = build_payload(self.model, messages, images, max_tokens)
         async for ev in sse_json(
             f"{self.base_url}/messages",
@@ -84,7 +95,18 @@ class AnthropicProvider:
                 if (ev.get("delta") or {}).get("stop_reason") == "max_tokens":
                     self.timing.truncated = True
             elif kind == "error":
-                raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
+                # A stream that already started can fail: no HTTP status, no
+                # headers. The event's type names the status the same failure
+                # would have had up front (blip_delay reads it), and the
+                # message carries the Retry-After when there is one.
+                err = ev.get("error") or {}
+                etype = err.get("type", "unknown")
+                msg = err.get("message") or ""
+                raise ProviderError(
+                    f"Anthropic error: {etype}" + (f": {msg}" if msg else ""),
+                    status=STREAM_ERROR_STATUS.get(etype),
+                    retry_after=retry_after_from_text(msg),
+                )
             elif kind == "message_stop":
                 self.timing.mark_done()
                 return
