@@ -7,11 +7,18 @@ typealias T = Theme.Typography
 
 enum VoxBrand {
     static let raven: NSImage = {
-        let local = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Resources/Raven.png")
-        return NSImage(contentsOf: Bundle.main.url(forResource: "Raven", withExtension: "png") ?? local)
-            ?? NSImage(systemSymbolName: "bird.fill", accessibilityDescription: nil)!
+        var url: URL? = Bundle.main.url(forResource: "Raven", withExtension: "png")
+        #if DEBUG
+        // Debug builds only: #filePath writes this machine's source path into the
+        // binary, and the DMG build refuses an app that carries it (dmg_brain.py leaks).
+        if url == nil {
+            url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Resources/Raven.png")
+        }
+        #endif
+        if let url, let image = NSImage(contentsOf: url) { return image }
+        return NSImage(systemSymbolName: "bird.fill", accessibilityDescription: nil)!
     }()
 }
 
