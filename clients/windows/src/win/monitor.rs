@@ -71,7 +71,17 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT.
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now()));
+        let event = hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now()).map(|mut e| {
+            use freefall_client_core::safety::UserEventKind;
+            if matches!(e.kind, UserEventKind::MouseMove) {
+                e.kind = UserEventKind::MouseMoveAt {
+                    x: m.pt.x as f64,
+                    y: m.pt.y as f64,
+                };
+            }
+            e
+        });
+        forward(event);
     }
     // SAFETY: as above.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
