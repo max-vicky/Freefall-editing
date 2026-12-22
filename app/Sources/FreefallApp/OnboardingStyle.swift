@@ -15,7 +15,7 @@ enum OB {
     static let cardHex = Pair(light: 0xF6F7F9, dark: 0x1D2024)
     static let cardOnHex = Pair(light: 0xFFF5DA, dark: 0x382E19)
     /// Buttons and the selected border. White text on it passes AA in both modes.
-    static let actionHex = Pair(light: 0x795606, dark: 0x795606)
+    static let actionHex = Pair(light: 0x795606, dark: 0x8B6408)
     static let actionTextHex = Pair(light: 0xFFFFFF, dark: 0xFFFFFF)
     /// Accent text (links, "Selected"): on surface and card.
     static let accentTextHex = Pair(light: 0x785407, dark: 0xE6C568)
