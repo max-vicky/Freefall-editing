@@ -1,8 +1,57 @@
 # Freefall for Windows
 
-The Windows client: the shared Rust core (`../core`) plus real Windows
-backends. One binary, `freefall-windows`, talks to the brain over the loopback
-WebSocket like the macOS app does.
+The native desktop app (`freefall-app`) and console client
+(`freefall-windows`) share the Rust backends and the loopback Python brain.
+
+## Desktop preview
+
+Launch Freefall from Start. Choose a provider, review the recipients and
+capture scope, then finish setup. Demo starts in dry-run. A normal dry-run
+can **read the screen** after consent. For synthetic screen and audio,
+launch `freefall-app.exe --fake` with no other Freefall GUI running. It
+uses disposable settings, an owned loopback brain, fake input and capture
+backends and silent PCM. No key checks, speech downloads or update checks
+run in that mode. Quit from the tray before returning to normal use.
+
+Click the tray icon for the command box. The microphone button toggles
+recording. Hold the shortcut shown in the box to talk and release it to
+finish. Choose speech recognition in Settings > Voice. Press Esc twice to
+stop a session. A confirmation requires a physical click. Re-select a
+private app if it restarts. API keys use Windows Credential Manager.
+Preferences and local history live under `%APPDATA%\Freefall`.
+
+### Development
+
+Use the repository Rust toolchain, x64 MSVC and the Windows SDK, including
+`rc.exe`. Install the Python project into a checkout-local `.venv` or use
+the MSI stage. From the repository root in PowerShell run
+
+```powershell
+cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-app
+.\clients\target\debug\freefall-app.exe --fake
+cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows -p freefall-client-core -p freefall-protocol
+```
+
+Leave `FREEFALL_WINDOWS_E2E` unset outside a dedicated Windows test desktop.
+For a packaged build, use a short checkout path, .NET SDK and Python 3.13.
+Run `.\clients\windows\packaging\build-msi.ps1 -HostPython python` in
+PowerShell. Keep the staged folder structure intact so the app finds its
+runtime. Long staging paths can cause WiX cabinet compression to fail.
+
+### Implementation and limitations
+
+The shell adapts [#2669](https://github.com/walidboulanouar/freefall/pull/2669)
+and password masking from [#1457](https://github.com/walidboulanouar/freefall/pull/1457).
+Layout, drawing commands and state live under `src/ui`. The Win32 host,
+Direct2D renderer, DirectWrite measurements, transparent overlays, audio and
+credentials live under `src/win/gui`. The optional core desktop feature
+supports interactive sessions. The packaged icon uses original images from
+AppIcon.icns. Text metrics, materials, system glyphs and shadow blur differ.
+Signed-in Mac agents, system dictation and Sparkle are unavailable.
+Opening apps through the desktop protocol and copying image payloads are
+unsupported. Accessibility and physical multi-monitor behavior need testing.
+
+## Console client
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
@@ -116,10 +165,10 @@ particular apps, Windows versions and display configurations.
 ## Packaging
 
 `packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
-the release client in `bin\` (added to PATH), the python.org Windows
+both release clients in `bin\` (added to PATH), the python.org Windows
 embeddable Python in `brain\python\` (version and SHA-256 pinned in the
 script), the brain and its dependencies next to it, `freefall-brain.cmd`
-to start it on loopback, and `freefall.cmd`, the Start menu entry. Only
+to start it on loopback, and `freefall.cmd`, the console launcher. Only
 `bin\` goes on PATH, so `bin\freefall-brain.cmd` runs the brain launcher one
 folder up: `freefall-brain.cmd` (arguments pass through, e.g. `--port 8799`)
 and `freefall-windows` both work by name in a new terminal (public #1105).
@@ -180,21 +229,14 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Freefall was installed and that it is in the
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
-  entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
-  Windows preview plans each task and shows what it would do, and does not
-  click or type yet. It starts the brain in its own minimized window through
-  `freefall-brain.cmd`, unless a brain already answers. It waits up to a
-  minute for the connection check to pass (`freefall-windows --fake` with no
-  task: fake backends, so the check installs no input hooks and captures no
-  screen), then asks for tasks and runs each one with `freefall-windows` in
-  dry-run. `cmd.exe` runs both launchers, so no new program ships for them;
-  the build writes them with CRLF line ends. Apps and features lists Freefall
+  entry "Freefall" (all users) runs `bin\freefall-app.exe`. The console
+  launcher remains in the installation folder. Apps and features lists Freefall
   with links to the project and its issues, and removes it.
 - **Package check.** Before installing anything, the `msi` CI job and the
   release job run `scripts/ci/check_msi.py tables` on the built MSI. It reads
   the MSI's own database and fails unless it ships `freefall.cmd`, both
-  `freefall-brain.cmd` copies, the client, the brain's `python.exe` and
-  `LICENSE.txt`, the Start menu entry running `freefall.cmd`, the PATH entry,
+  `freefall-brain.cmd` copies, both clients, the brain's `python.exe` and
+  `LICENSE.txt`, the Start menu entry running `freefall-app.exe`, the PATH entry,
   the setup pages and the upgrade code. The v0.2.0 MSI had no launchers, no
   Start menu entry and no setup pages (public #1440, #1462). The same script
   runs locally with msitools: `python3 scripts/ci/check_msi.py tables <msi>`.
