@@ -27,7 +27,7 @@ pub trait Capture {
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
-    /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
+    /// Capture only the allowed region and windows. Black out every mask rectangle before encoding.
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
@@ -41,6 +41,12 @@ pub enum AxAction {
 }
 
 pub trait Accessibility {
+    /// Rectangles in global points to black out before JPEG encoding. A backend
+    /// that cannot safely determine the focused field must return Err, in which
+    /// case no pixels are captured and the brain is told to hold.
+    fn secure_fields(&mut self, _target: Option<TargetBinding>) -> Result<Vec<[f64; 4]>, String> {
+        Ok(Vec::new())
+    }
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.
@@ -51,6 +57,13 @@ pub trait Accessibility {
 }
 
 pub trait Input {
+    /// Desktop-only actions, refused unless the OS backend implements them.
+    fn open(&mut self, _name: &str) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+    fn copy_png(&mut self, _png: &str) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot copy images yet".into())
+    }
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
     /// Post events. Background mode delivers to `target` only (no pointer

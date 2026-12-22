@@ -9,6 +9,8 @@
 pub mod backend;
 pub mod consent;
 pub mod disclosure;
+#[cfg(feature = "desktop")]
+pub mod draw;
 pub mod fakes;
 pub mod lines;
 pub mod media;

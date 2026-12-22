@@ -53,14 +53,61 @@ impl KillSwitch {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UserEventKind {
     KeyDown { escape: bool },
     KeyUp,
     MouseDown,
     MouseUp,
     MouseMove,
+    MouseMoveAt { x: f64, y: f64 },
     Scroll,
+}
+
+/// How much pointer motion counts as "you took control" (matches macOS `PointerTolerance`).
+/// Only motion changes: clicks, keys, scrolls, and Esc twice always behave the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerRule {
+    /// 2 motion events within 0.25 s, any distance.
+    Sensitive,
+    /// 3 motion events within 0.25 s, any distance.
+    #[default]
+    Standard,
+    /// 3 motion events within 0.5 s covering at least 48 px straight-line travel.
+    Assistive,
+}
+
+impl PointerRule {
+    pub fn move_threshold(self) -> usize {
+        match self {
+            PointerRule::Sensitive => 2,
+            PointerRule::Standard | PointerRule::Assistive => 3,
+        }
+    }
+
+    pub fn move_window_s(self) -> f64 {
+        match self {
+            PointerRule::Assistive => 0.5,
+            PointerRule::Sensitive | PointerRule::Standard => 0.25,
+        }
+    }
+
+    pub fn min_travel_px(self) -> f64 {
+        match self {
+            PointerRule::Assistive => 48.0,
+            PointerRule::Sensitive | PointerRule::Standard => 0.0,
+        }
+    }
+
+    /// The effective takeover tolerance in `mode`: chosen rule in Drive / Dry-run,
+    /// Standard in Background (matching macOS `PointerTolerance.effective(for:)`).
+    pub fn effective(self, mode: Mode) -> PointerRule {
+        if mode == Mode::Background {
+            PointerRule::Standard
+        } else {
+            self
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,19 +127,36 @@ pub enum Decision {
     KillAll,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct InputArbiter {
     pub kill: KillSwitch,
-    moves: Vec<f64>,
+    move_threshold: usize,
+    move_window_s: f64,
+    min_travel_px: f64,
+    moves: Vec<(f64, Option<(f64, f64)>)>,
+}
+
+impl Default for InputArbiter {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl InputArbiter {
     pub fn new() -> Self {
+        Self::with_rule(PointerRule::Standard)
+    }
+
+    pub fn with_rule(rule: PointerRule) -> Self {
         InputArbiter {
             kill: KillSwitch::new(),
+            move_threshold: rule.move_threshold(),
+            move_window_s: rule.move_window_s(),
+            min_travel_px: rule.min_travel_px(),
             moves: Vec::new(),
         }
     }
+
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
         if e.tag == EVENT_TAG {
             return Decision::Ignore;
@@ -112,26 +176,42 @@ impl InputArbiter {
         }
         match e.kind {
             UserEventKind::KeyDown { .. } | UserEventKind::MouseDown | UserEventKind::Scroll => Decision::Interrupt,
-            UserEventKind::MouseMove => {
-                self.moves.retain(|t| e.t - t <= 0.25);
-                self.moves.push(e.t);
-                if self.moves.len() >= 3 {
-                    Decision::Interrupt
-                } else {
-                    Decision::Ignore
+            UserEventKind::MouseMove | UserEventKind::MouseMoveAt { .. } => {
+                let pos = match e.kind {
+                    UserEventKind::MouseMoveAt { x, y } if x.is_finite() && y.is_finite() => Some((x, y)),
+                    _ => None,
+                };
+                self.moves.retain(|(t, _)| e.t - t <= self.move_window_s);
+                self.moves.push((e.t, pos));
+                if self.moves.len() < self.move_threshold {
+                    return Decision::Ignore;
                 }
+                if self.min_travel_px > 0.0
+                    && let Some((_, Some((ax, ay)))) = self.moves.first()
+                    && let Some((bx, by)) = pos
+                {
+                    return if (bx - ax).hypot(by - ay) >= self.min_travel_px {
+                        Decision::Interrupt
+                    } else {
+                        Decision::Ignore
+                    };
+                }
+                Decision::Interrupt
             }
             UserEventKind::KeyUp | UserEventKind::MouseUp => Decision::Ignore,
         }
     }
 }
 
-/// What a client without UI answers to `confirm.request`.
+/// What a client answers to `confirm.request`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// Defer the reply so an interactive UI can prompt the user and call
+    /// `Client::reply_confirm`. Never auto-approves.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?
@@ -226,5 +306,31 @@ mod tests {
         );
         assert!(check_mode(Mode::Guide, Some(Mode::Guide), true, true).is_err());
         assert_eq!(ConfirmPolicy::default(), ConfirmPolicy::Deny);
+    }
+    #[test]
+    fn pointer_rules_match_macos_tolerances() {
+        assert_eq!(PointerRule::Sensitive.effective(Mode::Drive), PointerRule::Sensitive);
+        assert_eq!(PointerRule::Assistive.effective(Mode::DryRun), PointerRule::Assistive);
+        assert_eq!(
+            PointerRule::Assistive.effective(Mode::Background),
+            PointerRule::Standard
+        );
+
+        let mv = |x, y, t| UserEvent {
+            kind: UserEventKind::MouseMoveAt { x, y },
+            tag: 0,
+            t,
+        };
+        // Sensitive interrupts on the 2nd motion event within 0.25 s.
+        let mut s = InputArbiter::with_rule(PointerRule::Sensitive);
+        assert_eq!(s.observe(mv(10.0, 10.0, 0.0), true), Decision::Ignore);
+        assert_eq!(s.observe(mv(11.0, 10.0, 0.1), true), Decision::Interrupt);
+
+        // Assistive ignores jitter < 48 px and interrupts on deliberate >= 48 px travel within 0.5 s.
+        let mut a = InputArbiter::with_rule(PointerRule::Assistive);
+        assert_eq!(a.observe(mv(100.0, 100.0, 0.0), true), Decision::Ignore);
+        assert_eq!(a.observe(mv(110.0, 105.0, 0.1), true), Decision::Ignore);
+        assert_eq!(a.observe(mv(120.0, 110.0, 0.2), true), Decision::Ignore); // ~22.4 px < 48 px
+        assert_eq!(a.observe(mv(150.0, 100.0, 0.35), true), Decision::Interrupt); // 50 px >= 48 px
     }
 }

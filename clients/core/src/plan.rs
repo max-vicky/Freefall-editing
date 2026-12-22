@@ -234,6 +234,8 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
             None => KeyUp { key: key.clone() },
         }],
         Line::Wait { ms } => vec![Sleep { ms: *ms }],
+        #[cfg(feature = "desktop")]
+        Line::Draw(_) | Line::ClearInk | Line::Copy { .. } => vec![],
         Line::PressElement { .. }
         | Line::TypeElement { .. }
         | Line::FocusElement { .. }
