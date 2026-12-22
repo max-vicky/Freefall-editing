@@ -7,9 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The desktop uses the brain's own drawing grammar and its annotation
+# restrictions. The CLI and standalone Linux build do not render drawings.
+desktop = ["dep:freefall-lines"]
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 tungstenite.workspace = true
 freefall-protocol.workspace = true
+freefall-lines = { workspace = true, optional = true }
 getrandom.workspace = true

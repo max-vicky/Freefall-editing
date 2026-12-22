@@ -1,0 +1,1214 @@
+//! Interactive Windows app features wired to the OS-neutral UI & core:
+//! Voice (hold-to-talk mic, Live mode, SAPI5 + OpenAI TTS, speech models),
+//! Confirmations, Answer Insert, Drawings overlay, Memory, Per-app Notes,
+//! Custom Shortcuts, Updates, and the 7-tab Settings actions.
+
+use std::io::{BufRead, BufReader};
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::channel;
+use std::time::Duration;
+
+use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::protocol::{DrawEvent, Mode, Point};
+use freefall_client_core::transport::WsTransport;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+    UnregisterHotKey, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetForegroundWindow, PostMessageW, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+};
+
+use super::{App, HOTKEY_OPEN_ID, HOTKEY_STOP_ID, HOTKEY_TALK_ID, LAST_FOREGROUND, PageKind, WM_APP_EVENT, unix_now};
+use crate::ui::app_notes;
+use crate::ui::brain::{self, LOCAL_SPEECH_MODELS};
+use crate::ui::draw::{FieldId, Hit};
+use crate::ui::model::SessionEvent;
+use crate::ui::speech_models::CLOUD_VOICES;
+use crate::ui::store::{CaptureMode, CursorSpeed, PointerTolerance, ShortcutSpec, VoiceEngine};
+use crate::ui::worker::{self, WorkerCmd};
+use crate::win::gui::audio::{self, MicCapture};
+use crate::win::gui::speech::{self, SpeakConfig};
+use crate::win::gui::{keys, system};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Messages delivered from background helper threads to the UI thread.
+pub(super) enum BgMsg {
+    SpeechStatus(String),
+    SpeechInstallLine(String),
+    SpeechInstallEnded,
+    SpeechRemoved(String),
+    AppNotes(Result<app_notes::Answer, String>),
+    UpdateChecked {
+        manual: bool,
+        version: Option<String>,
+        url: Option<String>,
+        note: String,
+    },
+}
+
+impl App {
+    // ---- Shortcuts ----
+
+    pub(super) fn unregister_shortcuts(&mut self) {
+        // SAFETY: unregister our own hotkey IDs.
+        unsafe {
+            for id in [HOTKEY_OPEN_ID, HOTKEY_TALK_ID, HOTKEY_STOP_ID] {
+                let _ = UnregisterHotKey(Some(self.popover), id);
+            }
+        }
+    }
+
+    pub(super) fn register_shortcuts(&mut self) {
+        self.unregister_shortcuts();
+        let ime = system::has_east_asian_ime();
+        let mut note: Option<String> = None;
+
+        // 1. Push-to-talk (hold) shortcut
+        let mut talk = self.settings.talk_shortcut.unwrap_or(if ime {
+            ShortcutSpec::FALLBACK_TALK
+        } else {
+            ShortcutSpec::DEFAULT_TALK
+        });
+        if register_spec(self.popover, HOTKEY_TALK_ID, talk).is_err() {
+            if talk == ShortcutSpec::DEFAULT_TALK
+                && register_spec(self.popover, HOTKEY_TALK_ID, ShortcutSpec::FALLBACK_TALK).is_ok()
+            {
+                talk = ShortcutSpec::FALLBACK_TALK;
+                note = Some(if ime {
+                    "Ctrl+Space switches your input method, so Freefall talks with Ctrl+Shift+Space on this PC.".into()
+                } else {
+                    "Another app holds Ctrl+Space, so Freefall talks with Ctrl+Shift+Space on this PC.".into()
+                });
+            } else {
+                note = Some(format!(
+                    "Another app holds {}. Change it in Settings > Shortcuts.",
+                    talk.display()
+                ));
+            }
+        }
+        self.talk_hotkey_display = talk.display();
+        self.talk_vk = talk.vk;
+        self.model.talk_hotkey = self.talk_hotkey_display.clone();
+
+        // 2. Open command box shortcut (always registered so keyboard opening works out of the box)
+        let default_open = if talk == ShortcutSpec::DEFAULT_OPEN {
+            ShortcutSpec::FALLBACK_TALK
+        } else {
+            ShortcutSpec::DEFAULT_OPEN
+        };
+        let open = self.settings.open_shortcut.unwrap_or(default_open);
+        if open != talk {
+            if register_spec(self.popover, HOTKEY_OPEN_ID, open).is_ok() {
+                self.model.hotkey = open.display();
+            } else {
+                self.model.hotkey = open.display();
+                if note.is_none() {
+                    note = Some(format!(
+                        "Another app holds {}. Change it in Settings > Shortcuts.",
+                        open.display()
+                    ));
+                }
+            }
+        } else {
+            self.model.hotkey = talk.display();
+        }
+
+        // 3. Optional extra Stop shortcut
+        if let Some(stop_sc) = self.settings.stop_shortcut {
+            let _ = register_spec(self.popover, HOTKEY_STOP_ID, stop_sc);
+        }
+
+        self.hotkey_note = note;
+    }
+
+    pub(super) fn record_shortcut_key(&mut self, i: usize, vk: u16) -> bool {
+        let Some(slot) = self.pages[i].settings.recording_shortcut else {
+            return false;
+        };
+        if vk == VK_ESCAPE.0 {
+            self.pages[i].settings.recording_shortcut = None;
+            self.layout_page(i);
+            return true;
+        }
+        // Ignore bare modifier presses until a non-modifier key arrives.
+        if matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5) {
+            return true;
+        }
+        // SAFETY: plain read of current modifier state.
+        let down = |k: u16| unsafe { GetAsyncKeyState(k as i32) < 0 };
+        let spec = ShortcutSpec {
+            vk,
+            ctrl: down(VK_CONTROL.0),
+            alt: down(VK_MENU.0),
+            shift: down(VK_SHIFT.0),
+            win: down(VK_LWIN.0) || down(VK_RWIN.0),
+        };
+        if !spec.ctrl && !spec.alt && !spec.shift && !spec.win {
+            self.hotkey_note = Some("Include Ctrl, Alt, Shift or Win in a shortcut.".into());
+            self.layout_page(i);
+            return true;
+        }
+        match slot {
+            0 => self.settings.talk_shortcut = Some(spec),
+            1 => self.settings.open_shortcut = Some(spec),
+            2 => self.settings.stop_shortcut = Some(spec),
+            _ => {}
+        }
+        self.pages[i].settings.recording_shortcut = None;
+        self.store.save_settings(&self.settings);
+        self.register_shortcuts();
+        self.relayout_pages();
+        self.relayout();
+        true
+    }
+
+    // ---- Persistent interactive session ----
+
+    pub(super) fn send_worker(&self, cmd: WorkerCmd) -> bool {
+        self.worker_tx.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
+    }
+
+    pub(super) fn ensure_session(&mut self, forced_mode: Option<Mode>) {
+        let mode = brain::effective_mode(
+            forced_mode.unwrap_or(self.model.mode),
+            &self.settings.provider,
+            self.settings.drive_consent,
+        );
+        let mode = if system::is_fake() { Mode::DryRun } else { mode };
+        if self.worker_tx.is_some() && self.worker_alive.load(Ordering::Acquire) && self.worker_mode == Some(mode) {
+            return;
+        }
+        self.reset_session();
+        self.stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = self.stop.clone();
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        self.worker_alive = alive.clone();
+        let draw_paused = self.draw_paused.clone();
+        let tx = self.sender.clone();
+        let hwnd = self.popover.0 as isize;
+        let (cmd_tx, cmd_rx) = channel::<WorkerCmd>();
+        self.worker_tx = Some(cmd_tx);
+        self.worker_mode = Some(mode);
+        let wait = self.brain_to_wait_for();
+        // Private mode fails closed: keep Some("") when no app is chosen so
+        // prepare_full refuses instead of falling back to full-screen capture.
+        let private_app =
+            (self.settings.capture_mode == CaptureMode::App).then(|| self.settings.private_app.trim().to_string());
+        let target_hwnd = if mode == Mode::Background || self.settings.capture_mode == CaptureMode::App {
+            LAST_FOREGROUND.get()
+        } else {
+            0
+        };
+        // The brain this app started (its address and owner token), or one the
+        // user runs with auto-start off; never another program on its port.
+        let connection = self.brain_connection(false);
+        let private_instance = self.settings.private_instance;
+        let accepted = self.settings.disclosure.accepted.clone();
+        let drive_consent = self.settings.drive_consent;
+        let confirmations = Some(self.settings.confirm_risky);
+        let drawing_on = self.settings.drawing_on;
+        let drawings_visible = self.settings.drawings_visible && self.settings.capture_mode != CaptureMode::App;
+        let pointer_rule = self.settings.pointer_tolerance.to_rule();
+        let initial_memory = self
+            .settings
+            .memory_enabled
+            .then(|| self.memory.context())
+            .filter(|s| !s.is_empty());
+        let player = self.voice_player.clone();
+
+        std::thread::Builder::new()
+            .name("freefall-session".into())
+            .spawn(move || {
+                struct AliveGuard(Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for AliveGuard {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let _alive_guard = AliveGuard(alive);
+                let mut emit = |e: SessionEvent| {
+                    let _ = tx.send(e);
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+                    }
+                };
+                let (brain_url, owner_token) = match connection {
+                    Ok(c) => c,
+                    Err(note) => {
+                        emit(SessionEvent::Unreachable { note });
+                        return;
+                    }
+                };
+                if let Some((host, port)) = wait {
+                    let until = std::time::Instant::now() + App::BRAIN_WAIT;
+                    while std::time::Instant::now() < until && !super::listening(&host, port) {
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                }
+                match super::prepare_full(
+                    mode,
+                    target_hwnd,
+                    private_app.as_deref(),
+                    private_instance,
+                    drive_consent,
+                    confirmations,
+                    drawing_on,
+                    drawings_visible,
+                    pointer_rule,
+                    stop,
+                ) {
+                    Ok((mut cfg, backends, monitor)) => {
+                        cfg.owner_token = owner_token;
+                        let voice_cb = Box::new(move |_ts: f64, _seq: u32, pcm: &[u8]| {
+                            if system::is_fake() {
+                                return;
+                            }
+                            player.play(pcm.to_vec());
+                        });
+                        let state_probe: worker::StateProbe = Box::new(|| {
+                            let mut pt = POINT::default();
+                            // SAFETY: plain cursor and foreground queries.
+                            let fg = unsafe {
+                                let _ = GetCursorPos(&mut pt);
+                                GetForegroundWindow()
+                            };
+                            let front = (!fg.is_invalid()).then(|| {
+                                let (pid, _) = crate::win::probe::owner_of(fg);
+                                crate::win::probe::start_time(pid).map(|start_time| TargetBinding { pid, start_time })
+                            });
+                            (
+                                Point {
+                                    x: pt.x as f64,
+                                    y: pt.y as f64,
+                                },
+                                front.flatten(),
+                            )
+                        });
+                        worker::run_persistent(
+                            cfg,
+                            || WsTransport::connect(&brain_url, Duration::from_secs(5)),
+                            backends,
+                            monitor,
+                            initial_memory.as_deref(),
+                            cmd_rx,
+                            Some(voice_cb),
+                            if system::is_fake() { None } else { Some(state_probe) },
+                            draw_paused,
+                            accepted,
+                            &mut emit,
+                        );
+                    }
+                    Err(e) => {
+                        emit(SessionEvent::Unreachable { note: e });
+                    }
+                }
+            })
+            .ok();
+    }
+
+    pub(super) fn reset_session(&mut self) {
+        self.stop_speech();
+        self.stop.store(true, Ordering::Release);
+        (self.sender, self.events) = channel();
+        self.pending_voice = None;
+        self.session_ready = false;
+        self.session_local_stt = false;
+        self.mic = None;
+        self.model.listening = false;
+        self.model.live = false;
+        self.voice_player.flush();
+        self.mic_level_bits.store(0, Ordering::Relaxed);
+        self.model.confirm = None;
+        self.approved_down = None;
+        self.talk_held = false;
+        self.worker_alive.store(false, Ordering::Release);
+        self.worker_mode = None;
+        if let Some(tx) = self.worker_tx.take() {
+            let _ = tx.send(WorkerCmd::Shutdown);
+        }
+    }
+
+    // ---- Confirmations ----
+
+    pub(super) fn reply_confirm(&mut self, approved: bool) {
+        let Some(c) = self.model.confirm.take() else { return };
+        self.model.finish_wait(self.now(), c.shown_at);
+        let _ = self.send_worker(WorkerCmd::ConfirmReply { id: c.id, approved });
+        if approved {
+            self.model
+                .set_buddy(crate::ui::theme::BuddyState::Working, "Working", self.now());
+        } else {
+            self.model
+                .set_buddy(crate::ui::theme::BuddyState::Paused, "Cancelled", self.now());
+        }
+        self.relayout();
+    }
+
+    // ---- Answer Insert ----
+
+    pub(super) fn insert_answer(&mut self) {
+        if !self.model.consent {
+            return;
+        }
+        let Some(text) = self.model.answer.clone() else { return };
+        if self.model.answer_is_problem || text.trim().is_empty() {
+            return;
+        }
+        self.hide_popover();
+        self.ensure_session(None);
+        if self.send_worker(WorkerCmd::AnswerInsert { text }) {
+            self.model.answer_note = Some("Inserting\u{2026}".into());
+        } else {
+            self.model.answer_note = Some("Not connected".into());
+        }
+        self.relayout();
+    }
+
+    // ---- Voice (Mic, Live, TTS, Speech Models) ----
+
+    fn allow_speech_output(&self) -> bool {
+        !system::is_fake()
+            && (self.settings.voice_engine == VoiceEngine::System
+                || (self.model.consent && self.settings.disclosure.covers(&["OpenAI".to_owned()])))
+    }
+
+    pub(super) fn play_test_reply(&mut self, custom: Option<&str>) {
+        if !self.allow_speech_output() {
+            return;
+        }
+        let raw = custom.unwrap_or("Hi, this is Freefall. Answers appear on screen, and I can read them out loud too.");
+        let text = crate::ui::i18n::tr(raw);
+        let cfg = self.speak_config();
+        self.speaker.stop();
+        self.speaker.speak(&text, &cfg);
+    }
+
+    pub(super) fn speak_if_enabled(&mut self, text: &str) {
+        if !self.allow_speech_output() {
+            return;
+        }
+        if !self.settings.voice_on || self.model.live {
+            return;
+        }
+        let cfg = self.speak_config();
+        self.speaker.speak(text, &cfg);
+    }
+
+    pub(super) fn stop_speech(&mut self) {
+        self.speaker.stop();
+    }
+
+    fn speak_config(&self) -> SpeakConfig {
+        SpeakConfig {
+            engine: self.settings.voice_engine,
+            voice: self.settings.voice_name.clone(),
+            rate: self.settings.voice_rate,
+            openai_key: keys::read("OPENAI_API_KEY"),
+        }
+    }
+
+    pub(super) fn start_listening(&mut self, hold_key: bool) {
+        if self.model.listening || self.model.live {
+            return;
+        }
+        if !self.model.consent {
+            self.model.notice = Some("Read what is sent and to whom, then press I understand.".into());
+            self.show_popover();
+            self.relayout();
+            return;
+        }
+        self.stop_speech();
+        self.ensure_session(None);
+        if !self.session_ready {
+            self.pending_voice = Some((false, hold_key));
+            return;
+        }
+        if !system::is_fake()
+            && (!self.settings.permits_speech(self.session_local_stt) || !crate::win::consent_allows("microphone"))
+        {
+            self.model.notice = Some("Check microphone access and your speech model in Settings > Voice.".to_owned());
+            self.show_popover();
+            self.relayout();
+            return;
+        }
+        let Some(tx) = self.worker_tx.clone() else { return };
+        let level_ref = self.mic_level_bits.clone();
+        let pref = self.settings.microphone.as_deref().unwrap_or("");
+        match MicCapture::start(
+            pref,
+            Box::new(move |pcm, lv| {
+                level_ref.store(lv.to_bits(), Ordering::Relaxed);
+                let _ = tx.send(WorkerCmd::AudioChunk(pcm));
+            }),
+        ) {
+            Ok(cap) => {
+                self.mic = Some(cap);
+                self.talk_held = hold_key;
+                self.model.listening = true;
+                self.model
+                    .set_buddy(crate::ui::theme::BuddyState::Listening, "Listening", self.now());
+                self.relayout();
+            }
+            Err(e) => {
+                self.talk_held = false;
+                self.model.notice = Some(e);
+                self.relayout();
+            }
+        }
+    }
+
+    pub(super) fn stop_listening(&mut self) {
+        self.pending_voice = None;
+        if !self.model.listening {
+            return;
+        }
+        self.talk_held = false;
+        self.model.listening = false;
+        self.model.mic_level = 0.0;
+        self.mic_level_bits.store(0, Ordering::Relaxed);
+        if !self.model.live {
+            self.mic = None;
+            let _ = self.send_worker(WorkerCmd::AudioEnd);
+            self.model
+                .set_buddy(crate::ui::theme::BuddyState::Thinking, "Thinking", self.now());
+        }
+        self.relayout();
+    }
+
+    pub(super) fn set_live(&mut self, on: bool) {
+        if on == self.model.live {
+            return;
+        }
+        if on {
+            if self.settings.voice_stays_local() {
+                self.model.notice = Some("Live mode is unavailable while Voice stays on this PC is turned on.".into());
+                self.relayout();
+                return;
+            }
+            if system::is_fake() {
+                return;
+            }
+            if !crate::win::consent_allows("microphone") {
+                self.model.notice = Some("Allow microphone access in Windows Settings.".into());
+                self.relayout();
+                return;
+            }
+            self.wants_live = true;
+            self.refresh_disclosure();
+            if !self.model.consent {
+                self.model.notice = Some("Read what is sent and to whom, then press I understand.".into());
+                self.relayout();
+                return;
+            }
+            self.wants_live = true;
+            self.stop_speech();
+            self.ensure_session(None);
+            if !self.session_ready {
+                self.pending_voice = Some((true, false));
+                return;
+            }
+            let Some(tx) = self.worker_tx.clone() else { return };
+            let level_ref = self.mic_level_bits.clone();
+            let pref = self.settings.microphone.as_deref().unwrap_or("");
+            match MicCapture::start(
+                pref,
+                Box::new(move |pcm, lv| {
+                    level_ref.store(lv.to_bits(), Ordering::Relaxed);
+                    let _ = tx.send(WorkerCmd::LiveAudioChunk(pcm));
+                }),
+            ) {
+                Ok(cap) => {
+                    self.mic = Some(cap);
+                    let provider =
+                        (!self.settings.live_provider.trim().is_empty()).then(|| self.settings.live_provider.clone());
+                    let _ = self.send_worker(WorkerCmd::LiveStart {
+                        provider,
+                        speak: Some(self.settings.voice_on),
+                    });
+                    self.model.live = true;
+                    self.model.live_detail = Some("Starting Live\u{2026}".into());
+                }
+                Err(e) => {
+                    self.wants_live = false;
+                    self.model.notice = Some(e);
+                }
+            }
+        } else {
+            self.wants_live = false;
+            self.model.live = false;
+            self.model.live_detail = None;
+            if !self.model.listening {
+                self.mic = None;
+                self.mic_level_bits.store(0, Ordering::Relaxed);
+            }
+            let _ = self.send_worker(WorkerCmd::LiveStop);
+            self.voice_player.flush();
+            if !self.model.busy() {
+                self.model.set_buddy(crate::ui::theme::BuddyState::Idle, "", self.now());
+            }
+        }
+        self.refresh_disclosure();
+        self.relayout();
+    }
+
+    pub(super) fn tick_voice(&mut self) {
+        let bits = self.mic_level_bits.load(Ordering::Relaxed);
+        self.model.mic_level = f32::from_bits(bits);
+        // Release hold-to-talk when the user lets go of the talk key.
+        if self.talk_held && self.talk_vk != 0 {
+            // SAFETY: plain read of key state.
+            let still_down = unsafe { GetAsyncKeyState(self.talk_vk as i32) < 0 };
+            if !still_down {
+                self.stop_listening();
+            }
+        }
+    }
+
+    // ---- Drawings & Capture Affinity ----
+
+    pub(super) fn set_drawing_paused(&mut self, paused: bool) {
+        self.draw_paused.store(paused, Ordering::Relaxed);
+        let ev = self.draw_board.set_paused(paused);
+        let _ = self.send_worker(WorkerCmd::DrawEvent(ev));
+    }
+
+    pub(super) fn clear_drawings_by_user(&mut self) {
+        if let Some(ev) = self.draw_board.clear_by_user() {
+            let _ = self.send_worker(WorkerCmd::DrawEvent(ev));
+        }
+    }
+
+    pub(super) fn send_draw_event(&self, ev: DrawEvent) {
+        let _ = self.send_worker(WorkerCmd::DrawEvent(ev));
+    }
+
+    pub(super) fn sync_draw_overlay_capture(&mut self) {
+        let visible = self.settings.drawings_visible && self.settings.capture_mode != CaptureMode::App;
+        if let Some(ov) = self.draw_overlay.as_mut() {
+            ov.set_visible_to_capture(visible);
+        }
+    }
+
+    pub(super) fn sync_capture_affinity(&self) {
+        let aff = if system::is_fake()
+            || self.settings.let_model_see_freefall && self.settings.capture_mode != CaptureMode::App
+        {
+            WDA_NONE
+        } else {
+            WDA_EXCLUDEFROMCAPTURE
+        };
+        // SAFETY: setting display affinity on our own windows.
+        unsafe {
+            let _ = SetWindowDisplayAffinity(self.popover, aff);
+            let _ = SetWindowDisplayAffinity(self.companion.hwnd, aff);
+            for pg in &self.pages {
+                let _ = SetWindowDisplayAffinity(pg.hwnd, aff);
+            }
+        }
+    }
+
+    // ---- Memory ----
+
+    pub(super) fn record_memory_if_needed(&mut self, text: &str, user_origin: bool) {
+        if !self.settings.memory_enabled || !user_origin {
+            return;
+        }
+        self.memory.record(text, unix_now());
+        self.sync_memory_to_worker();
+    }
+
+    pub(super) fn sync_memory_to_worker(&self) {
+        let ctx = if self.settings.memory_enabled {
+            self.memory.context()
+        } else {
+            String::new()
+        };
+        let _ = self.send_worker(WorkerCmd::MemorySet(ctx));
+    }
+
+    // ---- Speech Models, App Notes & Updates (brain CLI off UI thread) ----
+
+    fn brain_python(&self) -> Option<(std::path::PathBuf, Vec<&'static str>)> {
+        let (py, flags, _) = std::env::current_exe().ok().and_then(|e| system::brain_command(&e))?;
+        Some((py, flags))
+    }
+
+    pub(super) fn refresh_speech_models(&mut self) {
+        self.speech_install.begin_refresh();
+        let Some((py, flags)) = self.brain_python() else {
+            self.speech_install.feed_status("needs-runtime");
+            return;
+        };
+        let tx = self.bg_tx.clone();
+        let hwnd = self.popover.0 as isize;
+        std::thread::spawn(move || {
+            let mut cmd = Command::new(py);
+            if system::is_fake() {
+                // Query only the empty fixture profile. Downloads remain disabled.
+                system::isolate_fake_child(&mut cmd);
+            }
+            let out = cmd
+                .args(&flags)
+                .args(["-m", "freefall.cli", "speech-model", "status"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            let lines = out
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "needs-runtime".into());
+            for line in lines.lines() {
+                let _ = tx.send(BgMsg::SpeechStatus(line.to_owned()));
+            }
+            // SAFETY: wake the GUI thread after queuing the status records.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    pub(super) fn install_speech_model(&mut self, idx: usize) {
+        if system::is_fake() {
+            return;
+        }
+        let Some(sm) = LOCAL_SPEECH_MODELS.get(idx) else { return };
+        if !self.speech_install.begin(sm.id) {
+            return;
+        }
+        let Some((py, flags)) = self.brain_python() else {
+            self.speech_install.cancel();
+            return;
+        };
+        let id = sm.id.to_string();
+        let tx = self.bg_tx.clone();
+        let hwnd = self.popover.0 as isize;
+        let child = Command::new(&py)
+            .args(&flags)
+            .args(["-m", "freefall.cli", "speech-model", "install", &id])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        match child {
+            Ok(mut ch) => {
+                let stdout = ch.stdout.take();
+                self.speech_child = Some(ch);
+                std::thread::spawn(move || {
+                    if let Some(out) = stdout {
+                        let reader = BufReader::new(out);
+                        for line in reader.lines().map_while(Result::ok) {
+                            let _ = tx.send(BgMsg::SpeechInstallLine(line));
+                            unsafe {
+                                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+                            }
+                        }
+                    }
+                    let _ = tx.send(BgMsg::SpeechInstallEnded);
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+                    }
+                });
+            }
+            Err(_) => {
+                self.speech_install.cancel();
+            }
+        }
+    }
+
+    pub(super) fn cancel_speech_download(&mut self) {
+        if let Some(mut ch) = self.speech_child.take() {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        }
+        self.speech_install.cancel();
+    }
+
+    pub(super) fn remove_speech_model(&mut self, idx: usize) {
+        if system::is_fake() {
+            return;
+        }
+        let Some(sm) = LOCAL_SPEECH_MODELS.get(idx) else { return };
+        let Some((py, flags)) = self.brain_python() else { return };
+        let id = sm.id.to_string();
+        let tx = self.bg_tx.clone();
+        let hwnd = self.popover.0 as isize;
+        std::thread::spawn(move || {
+            let _ = Command::new(&py)
+                .args(&flags)
+                .args(["-m", "freefall.cli", "speech-model", "remove", &id])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            let _ = tx.send(BgMsg::SpeechRemoved(id));
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    pub(super) fn refresh_app_notes(&mut self) {
+        if system::is_fake() {
+            return;
+        }
+        self.run_notes_cli(app_notes::list_args());
+    }
+
+    pub(super) fn add_app_note(&mut self, i: usize) {
+        let app = self.pages[i].settings.note_app.trim().to_string();
+        let note = self.pages[i].settings.note_draft.trim().to_string();
+        if app.is_empty() || note.is_empty() {
+            return;
+        }
+        self.pages[i].settings.note_draft.clear();
+        self.clear_field(i, FieldId::AppNote);
+        self.run_notes_cli(app_notes::add_args(&app, &note));
+    }
+
+    pub(super) fn remove_app_note(&mut self, idx: usize) {
+        let names: Vec<String> = self.app_notes.app_names().into_iter().map(str::to_string).collect();
+        let Some(app) = names.get(idx) else { return };
+        self.run_notes_cli(app_notes::remove_args(app));
+    }
+
+    fn run_notes_cli(&mut self, args: Vec<String>) {
+        if system::is_fake() {
+            return;
+        }
+        let Some((py, flags)) = self.brain_python() else { return };
+        let tx = self.bg_tx.clone();
+        let hwnd = self.popover.0 as isize;
+        std::thread::spawn(move || {
+            let res = Command::new(&py)
+                .args(&flags)
+                .args(&args)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            let msg = match res {
+                Ok(o) => match app_notes::parse(&o.stdout) {
+                    Some(ans) if ans.ok => Ok(ans),
+                    Some(ans) => Err(ans.error.unwrap_or_else(|| "Could not update app notes.".into())),
+                    None => Err("Could not read notes response.".into()),
+                },
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(BgMsg::AppNotes(msg));
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    pub(super) fn check_updates(&mut self, manual: bool) {
+        if system::is_fake() {
+            return;
+        }
+        if manual {
+            self.update_status = Some("Checking for updates\u{2026}".into());
+        }
+        let Some((py, flags)) = self.brain_python() else {
+            if manual {
+                self.update_status = Some("Freefall brain runtime not found.".into());
+            }
+            return;
+        };
+        let tx = self.bg_tx.clone();
+        let hwnd = self.popover.0 as isize;
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        std::thread::spawn(move || {
+            let out = Command::new(&py)
+                .args(&flags)
+                .args(["-m", "freefall.cli", "update", "check", "--json"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            let parsed = out
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
+            let msg = update_result(parsed.as_ref(), manual, &current);
+            let _ = tx.send(msg);
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    pub(super) fn open_update_url(&self) {
+        if system::is_fake() {
+            return;
+        }
+        const FALLBACK: &str = "https://github.com/walidboulanouar/freefall/releases";
+        let url = self
+            .update_url
+            .as_deref()
+            .and_then(|u| crate::ui::open_target::validate_link(u).ok().flatten())
+            .filter(|u| u.starts_with("https://"))
+            .unwrap_or_else(|| FALLBACK.to_string());
+        system::open_settings(&url);
+    }
+
+    pub(super) fn drain_bg_messages(&mut self) {
+        while let Ok(msg) = self.bg_rx.try_recv() {
+            match msg {
+                BgMsg::SpeechStatus(line) => self.speech_install.feed_status(&line),
+                BgMsg::SpeechInstallLine(line) => self.speech_install.feed_install(&line),
+                BgMsg::SpeechInstallEnded => {
+                    if let Some(mut ch) = self.speech_child.take() {
+                        let _ = ch.wait();
+                    }
+                    if let Some(ready_id) = self.speech_install.ended() {
+                        self.reset_session();
+                        self.settings.cloud_speech = false;
+                        self.settings.voice_local = false;
+                        self.settings.speech_model = ready_id;
+                        self.store.save_settings(&self.settings);
+                        self.brain_settings_changed();
+                    }
+                }
+                BgMsg::SpeechRemoved(id) => {
+                    self.speech_install.removed(&id);
+                    if self.settings.speech_model == id {
+                        let fallback = self
+                            .speech_install
+                            .installed()
+                            .into_iter()
+                            .next()
+                            .unwrap_or_default()
+                            .to_string();
+                        self.settings.speech_model = fallback;
+                        self.store.save_settings(&self.settings);
+                        if self.settings.voice_local {
+                            self.brain_settings_changed();
+                        }
+                    }
+                }
+                BgMsg::AppNotes(Ok(ans)) => {
+                    self.app_notes = ans;
+                    self.app_notes_error = None;
+                }
+                BgMsg::AppNotes(Err(e)) => {
+                    self.app_notes_error = Some(e);
+                }
+                BgMsg::UpdateChecked {
+                    manual,
+                    version,
+                    url,
+                    note,
+                } => {
+                    self.update_url = url;
+                    if version.is_some() {
+                        self.model.update_note = Some(note.clone());
+                        self.update_status = Some(note);
+                    } else if manual {
+                        self.update_status = Some(note);
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Complete Settings tab clicks ----
+
+    pub(super) fn settings_click(&mut self, i: usize, hit: Hit) -> bool {
+        match hit {
+            Hit::Mode(m) => {
+                if m == Mode::Drive && !self.settings.drive_consent {
+                    self.pages[i].settings.tab = 3; // Jump to Safety tab
+                    self.pages[i].settings.scroll = 0.0;
+                    return true;
+                }
+                self.model.mode = m;
+                self.settings.mode = m;
+                self.store.save_settings(&self.settings);
+                self.reset_session();
+            }
+            Hit::Speed(n) => {
+                self.settings.speed = match n {
+                    0 => 0.0,
+                    1 => 0.5,
+                    _ => 1.0,
+                };
+                self.store.save_settings(&self.settings);
+            }
+            Hit::CursorSpeed(n) => {
+                self.settings.cursor_speed = match n {
+                    0 => CursorSpeed::Slow,
+                    2 => CursorSpeed::Fast,
+                    _ => CursorSpeed::Normal,
+                };
+                self.store.save_settings(&self.settings);
+            }
+            Hit::PointerTolerance(n) => {
+                self.settings.pointer_tolerance = match n {
+                    0 => PointerTolerance::Sensitive,
+                    2 => PointerTolerance::Assistive,
+                    _ => PointerTolerance::Standard,
+                };
+                self.store.save_settings(&self.settings);
+                self.reset_session();
+            }
+            Hit::CountdownStep(delta) => {
+                let next = (self.settings.countdown as i32 + delta as i32).clamp(1, 10) as u8;
+                self.settings.countdown = next;
+                self.model.confirm_countdown_s = next as f64;
+                self.store.save_settings(&self.settings);
+            }
+            Hit::PickMicrophone => {
+                let mics = audio::list_microphones();
+                let mut items: Vec<&str> = vec!["System default"];
+                items.extend(mics.iter().map(String::as_str));
+                let cur = match self.settings.microphone.as_deref() {
+                    None | Some("") => Some(0),
+                    Some(name) => mics.iter().position(|m| m.eq_ignore_ascii_case(name)).map(|k| k + 1),
+                };
+                if let Some(sel) = self.popup(i, hit, &items, cur) {
+                    self.settings.microphone = if sel == 0 { None } else { mics.get(sel - 1).cloned() };
+                    self.store.save_settings(&self.settings);
+                    if self.model.live
+                        && let Some(tx) = self.worker_tx.clone()
+                    {
+                        self.mic = None;
+                        let level_ref = self.mic_level_bits.clone();
+                        let pref = self.settings.microphone.as_deref().unwrap_or("");
+                        match MicCapture::start(
+                            pref,
+                            Box::new(move |pcm, lv| {
+                                level_ref.store(lv.to_bits(), Ordering::Relaxed);
+                                let _ = tx.send(WorkerCmd::LiveAudioChunk(pcm));
+                            }),
+                        ) {
+                            Ok(cap) => self.mic = Some(cap),
+                            Err(e) => self.model.notice = Some(e),
+                        }
+                    }
+                }
+            }
+            Hit::PickVoiceLanguage => {
+                let names: Vec<&str> = brain::VOICE_LANGUAGES.iter().map(|(_, n)| *n).collect();
+                let cur = brain::VOICE_LANGUAGES
+                    .iter()
+                    .position(|(c, _)| *c == self.settings.voice_language);
+                if let Some(sel) = self.popup(i, hit, &names, cur)
+                    && let Some(&(code, _)) = brain::VOICE_LANGUAGES.get(sel)
+                {
+                    self.settings.voice_language = code.to_string();
+                    self.store.save_settings(&self.settings);
+                    self.brain_settings_changed();
+                }
+            }
+            Hit::PickVoiceEngine => {
+                let items = ["On this PC", "OpenAI (cloud)"];
+                let cur = Some(usize::from(self.settings.voice_engine == VoiceEngine::OpenAI));
+                if let Some(sel) = self.popup(i, hit, &items, cur) {
+                    self.settings.voice_engine = if sel == 1 {
+                        VoiceEngine::OpenAI
+                    } else {
+                        VoiceEngine::System
+                    };
+                    self.settings.voice_name.clear();
+                    self.store.save_settings(&self.settings);
+                    self.refresh_disclosure();
+                }
+            }
+            Hit::PickVoiceName => {
+                let voices: Vec<String> = match self.settings.voice_engine {
+                    VoiceEngine::System => speech::list_system_voices(),
+                    VoiceEngine::OpenAI => CLOUD_VOICES.iter().map(|s| s.to_string()).collect(),
+                };
+                let mut items: Vec<&str> = vec!["Default"];
+                items.extend(voices.iter().map(String::as_str));
+                let cur = if self.settings.voice_name.is_empty() {
+                    Some(0)
+                } else {
+                    voices
+                        .iter()
+                        .position(|v| v.eq_ignore_ascii_case(&self.settings.voice_name))
+                        .map(|k| k + 1)
+                };
+                if let Some(sel) = self.popup(i, hit, &items, cur) {
+                    self.settings.voice_name = if sel == 0 {
+                        String::new()
+                    } else {
+                        voices.get(sel - 1).cloned().unwrap_or_default()
+                    };
+                    self.store.save_settings(&self.settings);
+                }
+            }
+            Hit::VoiceRate(n) => {
+                self.settings.voice_rate = match n {
+                    0 => 0.2,
+                    2 => 0.8,
+                    _ => 0.5,
+                };
+                self.store.save_settings(&self.settings);
+            }
+            Hit::TestVoice => self.play_test_reply(None),
+            Hit::DownloadSpeechModel(idx) => self.install_speech_model(idx),
+            Hit::UseSpeechModel(idx) => {
+                if let Some(sm) = LOCAL_SPEECH_MODELS.get(idx) {
+                    self.reset_session();
+                    self.settings.cloud_speech = false;
+                    self.settings.voice_local = false;
+                    self.settings.speech_model = sm.id.to_string();
+                    self.store.save_settings(&self.settings);
+                    self.brain_settings_changed();
+                }
+            }
+            Hit::CancelSpeechDownload => self.cancel_speech_download(),
+            Hit::RemoveSpeechModel(idx) => self.remove_speech_model(idx),
+            Hit::UseCloudSpeech => {
+                self.reset_session();
+                self.settings.speech_model.clear();
+                self.settings.voice_local = false;
+                self.settings.cloud_speech = true;
+                self.store.save_settings(&self.settings);
+                self.brain_settings_changed();
+            }
+            Hit::RecordShortcut(slot) => {
+                self.pages[i].settings.recording_shortcut = Some(slot);
+            }
+            Hit::ClearShortcut(slot) => {
+                match slot {
+                    1 => self.settings.open_shortcut = None,
+                    2 => self.settings.stop_shortcut = None,
+                    _ => {}
+                }
+                self.store.save_settings(&self.settings);
+                self.register_shortcuts();
+            }
+            Hit::RestoreTalkShortcut => {
+                self.settings.talk_shortcut = Some(ShortcutSpec::DEFAULT_TALK);
+                self.store.save_settings(&self.settings);
+                self.register_shortcuts();
+            }
+            Hit::CaptureScope(private) => {
+                self.settings.capture_mode = if private { CaptureMode::App } else { CaptureMode::Screen };
+                self.store.save_settings(&self.settings);
+                self.sync_capture_model();
+                self.sync_draw_overlay_capture();
+                self.sync_capture_affinity();
+                self.reset_session();
+            }
+            Hit::PickPrivateApp => self.pick_private_app(i, hit),
+            Hit::ClearMemory => {
+                self.memory.clear();
+                self.sync_memory_to_worker();
+            }
+            Hit::PickNoteApp => {
+                let current_note_app = self
+                    .pages
+                    .get(i)
+                    .map(|p| p.settings.note_app.clone())
+                    .unwrap_or_default();
+                let apps = system::running_apps(&current_note_app);
+                let mut items: Vec<&str> = vec!["Choose a running app"];
+                items.extend(apps.iter().map(String::as_str));
+                let cur = if current_note_app.is_empty() {
+                    Some(0)
+                } else {
+                    apps.iter()
+                        .position(|a| a.eq_ignore_ascii_case(&current_note_app))
+                        .map(|k| k + 1)
+                };
+                if let Some(sel) = self.popup(i, hit, &items, cur)
+                    && let Some(pg) = self.pages.get_mut(i)
+                {
+                    pg.settings.note_app = if sel == 0 {
+                        String::new()
+                    } else {
+                        apps.get(sel - 1).cloned().unwrap_or_default()
+                    };
+                }
+            }
+            Hit::AddAppNote => self.add_app_note(i),
+            Hit::RemoveAppNote(idx) => self.remove_app_note(idx),
+            Hit::OpenPermission(n) => {
+                if let Some(uri) = crate::ui::onboarding::PERMISSIONS.get(n).and_then(|p| p.settings) {
+                    system::open_settings(uri);
+                }
+            }
+            Hit::CheckUpdates => self.check_updates(true),
+            Hit::Tab(t) => {
+                if self.pages[i].settings.tab == 2 && t != 2 {
+                    self.pages[i].settings.draft.clear();
+                }
+                self.pages[i].settings.tab = t;
+                self.pages[i].settings.scroll = 0.0;
+                self.pages[i].settings.recording_shortcut = None;
+                if t == 1 {
+                    self.refresh_speech_models();
+                } else if t == 5 {
+                    self.refresh_app_notes();
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn on_page_opened(&mut self, kind: PageKind) {
+        if kind == PageKind::Settings {
+            self.refresh_speech_models();
+            self.refresh_app_notes();
+        }
+    }
+}
+
+fn register_spec(hwnd: HWND, id: i32, spec: ShortcutSpec) -> windows::core::Result<()> {
+    let mut mods = MOD_NOREPEAT;
+    if spec.ctrl {
+        mods |= MOD_CONTROL;
+    }
+    if spec.alt {
+        mods |= MOD_ALT;
+    }
+    if spec.shift {
+        mods |= MOD_SHIFT;
+    }
+    if spec.win {
+        mods |= MOD_WIN;
+    }
+    // SAFETY: register a hotkey on our own message window.
+    unsafe { RegisterHotKey(Some(hwnd), id, HOT_KEY_MODIFIERS(mods.0), spec.vk as u32) }
+}
+
+fn update_result(v: Option<&serde_json::Value>, manual: bool, current: &str) -> BgMsg {
+    let mut version = None;
+    let mut url = None;
+    let note = match (
+        v.and_then(|v| v["status"].as_str()),
+        v.and_then(|v| v["version"].as_str()),
+    ) {
+        (Some("available"), Some(latest)) => {
+            version = Some(latest.to_owned());
+            url = v.and_then(|v| v["notes_url"].as_str()).map(str::to_owned);
+            format!("Freefall {latest} is available.")
+        }
+        (Some("up_to_date"), _) => format!("Freefall {current} is up to date."),
+        _ => "Could not check for updates right now.".to_owned(),
+    };
+    BgMsg::UpdateChecked {
+        manual,
+        version,
+        url,
+        note,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn update_uses_brain_status_and_fails_closed() {
+        let v = serde_json::json!({"status":"available","version":"1.2.3","notes_url":"https://example.com"});
+        assert!(
+            matches!(update_result(Some(&v),true,"0.3"),BgMsg::UpdateChecked{version:Some(s),url:Some(_),..} if s=="1.2.3")
+        );
+        assert!(matches!(update_result(None,true,"0.3"),BgMsg::UpdateChecked{note,..} if note.contains("Could not")));
+    }
+}

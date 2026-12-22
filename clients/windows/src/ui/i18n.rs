@@ -1,0 +1,1695 @@
+//! Interface language: Chinese or English (the default).
+//!
+//! The layouts in `ui` are written in English and stay English, so tests
+//! read the same everywhere. The renderer turns each piece of text into
+//! the chosen language as it measures and draws it (`tr`), and the window
+//! code does the same for native text: menus, titles, placeholders.
+//!
+//! A text is looked up whole first, then against templates with slots
+//! (`{0}` takes any text, translated in turn; `{n}` takes a number), then
+//! line by line, part by part around " · ", and sentence by sentence.
+//! What is not in the tables (names, the user's own words, the brain's
+//! answers) is shown as it is.
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lang {
+    Zh,
+    #[default]
+    En,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 2] = [Lang::Zh, Lang::En];
+
+    /// The language's own name, as the Language popup lists it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Lang::Zh => "中文",
+            Lang::En => "English",
+        }
+    }
+}
+
+/// English until the app reads the settings, so headless code and tests
+/// see the layouts' own text.
+static CURRENT: AtomicU8 = AtomicU8::new(1);
+
+pub fn set(lang: Lang) {
+    CURRENT.store(
+        match lang {
+            Lang::Zh => 0,
+            Lang::En => 1,
+        },
+        Ordering::Relaxed,
+    );
+    CACHE.with(|c| c.borrow_mut().clear());
+}
+
+pub fn current() -> Lang {
+    if CURRENT.load(Ordering::Relaxed) == 0 {
+        Lang::Zh
+    } else {
+        Lang::En
+    }
+}
+
+thread_local! {
+    static CACHE: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+}
+
+/// `text` in the current language.
+pub fn tr(text: &str) -> Cow<'_, str> {
+    if current() == Lang::En || !text.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return Cow::Borrowed(text);
+    }
+    if let Some(hit) = CACHE.with(|c| c.borrow().get(text).cloned()) {
+        return Cow::Owned(hit);
+    }
+    let out = translate(Lang::Zh, text);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 4096 {
+            c.clear();
+        }
+        c.insert(text.to_string(), out.clone());
+    });
+    Cow::Owned(out)
+}
+
+/// `text` in `lang`, without the cache.
+pub fn translate(lang: Lang, text: &str) -> String {
+    match lang {
+        Lang::En => text.to_string(),
+        Lang::Zh => zh(text, 0).unwrap_or_else(|| text.to_string()),
+    }
+}
+
+fn exact(text: &str) -> Option<&'static str> {
+    use std::sync::OnceLock;
+    static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    MAP.get_or_init(|| ZH.iter().copied().collect()).get(text).copied()
+}
+
+/// The Chinese for `text`, or None when nothing in it is known.
+fn zh(text: &str, depth: u8) -> Option<String> {
+    if depth > 6 || text.is_empty() {
+        return None;
+    }
+    if text.contains('\n') {
+        let lines: Vec<String> = text
+            .split('\n')
+            .map(|l| zh(l, depth).unwrap_or_else(|| l.to_string()))
+            .collect();
+        let out = lines.join("\n");
+        return (out != text).then_some(out);
+    }
+    let body = text.trim();
+    if body.len() != text.len() {
+        let lead = &text[..text.len() - text.trim_start().len()];
+        let trail = &text[text.trim_end().len()..];
+        return zh(body, depth).map(|t| format!("{lead}{t}{trail}"));
+    }
+    if let Some(t) = exact(text) {
+        return Some(t.to_string());
+    }
+    for (en, cn) in TEMPLATES {
+        if let Some(caps) = matches(en, text) {
+            return Some(fill(cn, &caps, depth));
+        }
+    }
+    if depth > 0 {
+        for (en, cn) in LISTS {
+            if let Some(caps) = matches(en, text) {
+                return Some(fill(cn, &caps, depth));
+            }
+        }
+    }
+    for sep in [" \u{b7} ", " \u{2014} "] {
+        if text.contains(sep) {
+            let parts: Vec<String> = text
+                .split(sep)
+                .map(|p| zh(p, depth).unwrap_or_else(|| p.to_string()))
+                .collect();
+            let out = parts.join(sep);
+            return (out != text).then_some(out);
+        }
+    }
+    let sentences = sentences(text);
+    if sentences.len() > 1 {
+        // The longest run of sentences that is known as a whole, from each
+        // start: a notice of several sentences may be followed by another.
+        let mut any = false;
+        let mut out = String::new();
+        let mut i = 0;
+        while i < sentences.len() {
+            let found = (i + 1..=sentences.len()).rev().find_map(|j| {
+                if j - i == sentences.len() {
+                    return None;
+                }
+                zh(&sentences[i..j].join(" "), depth).map(|t| (j, t))
+            });
+            match found {
+                Some((j, t)) => {
+                    any = true;
+                    out.push_str(&t);
+                    i = j;
+                }
+                None => {
+                    if !out.is_empty() && !out.ends_with(' ') {
+                        out.push(' ');
+                    }
+                    out.push_str(sentences[i]);
+                    out.push(' ');
+                    i += 1;
+                }
+            }
+        }
+        return any.then(|| out.trim_end().to_string());
+    }
+    None
+}
+
+/// Split after ". ", "? " and "! ", keeping the mark with its sentence.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let b = text.as_bytes();
+    for i in 0..b.len().saturating_sub(1) {
+        if matches!(b[i], b'.' | b'?' | b'!') && b[i + 1] == b' ' {
+            out.push(&text[start..=i]);
+            start = i + 2;
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+#[derive(Debug)]
+enum Piece<'a> {
+    Lit(&'a str),
+    Any,
+    Num,
+    Raw,
+}
+
+fn pieces(t: &str) -> Vec<Piece<'_>> {
+    let mut out = Vec::new();
+    let mut rest = t;
+    while let Some(i) = rest.find('{') {
+        if i > 0 {
+            out.push(Piece::Lit(&rest[..i]));
+        }
+        let end = rest[i..].find('}').map(|e| i + e).unwrap_or(rest.len() - 1);
+        out.push(match &rest[i..=end] {
+            "{n}" => Piece::Num,
+            "{q}" => Piece::Raw,
+            _ => Piece::Any,
+        });
+        rest = &rest[end + 1..];
+    }
+    if !rest.is_empty() {
+        out.push(Piece::Lit(rest));
+    }
+    out
+}
+
+/// The slots' text when `text` fits the template `en` exactly.
+fn matches<'t>(en: &str, text: &'t str) -> Option<Vec<(&'t str, bool)>> {
+    fn go<'t>(p: &[Piece], text: &'t str, caps: &mut Vec<(&'t str, bool)>) -> bool {
+        match p.first() {
+            None => text.is_empty(),
+            Some(Piece::Lit(l)) => text.strip_prefix(*l).is_some_and(|r| go(&p[1..], r, caps)),
+            Some(slot) => {
+                let num = matches!(slot, Piece::Num);
+                for (i, _) in text.char_indices().skip(1).chain(std::iter::once((text.len(), ' '))) {
+                    let (cap, rest) = text.split_at(i);
+                    if num && !cap.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',') {
+                        break;
+                    }
+                    caps.push((cap, num || matches!(slot, Piece::Raw)));
+                    if go(&p[1..], rest, caps) {
+                        return true;
+                    }
+                    caps.pop();
+                }
+                false
+            }
+        }
+    }
+    let p = pieces(en);
+    let mut caps = Vec::new();
+    go(&p, text, &mut caps).then_some(caps)
+}
+
+fn fill(cn: &str, caps: &[(&str, bool)], depth: u8) -> String {
+    let mut out = cn.to_string();
+    for (i, (cap, keep)) in caps.iter().enumerate() {
+        let t = if *keep {
+            cap.to_string()
+        } else {
+            zh(cap, depth + 1).unwrap_or_else(|| cap.to_string())
+        };
+        out = out.replacen(&format!("{{{i}}}"), &t, 1);
+    }
+    out
+}
+
+/// Templates, tried in order after the whole-text table. In the English
+/// `{n}` takes a number, `{q}` any text kept as it is (what the user typed,
+/// a name on screen) and any other `{…}` any text; in the Chinese the
+/// slots are `{0}`, `{1}` in the English order.
+const TEMPLATES: &[(&str, &str)] = &[
+    (
+        "Runs on this PC with Ollama, no key needed. ollama pull {0}",
+        "通过 Ollama 在本机运行，无需密钥。ollama pull {0}",
+    ),
+    (
+        "Done in {n} ms: “scroll down” became a scroll, with no model. Dry run, nothing moved.",
+        "用时 {0} 毫秒：“向下滚动”已转为滚动操作，无需模型。仅演练，屏幕未移动。",
+    ),
+    // brain
+    (
+        "Using the brain already running at {q}.",
+        "正在使用已在 {0} 运行的大脑。",
+    ),
+    (
+        "Your {0} key is saved in Freefall, but this brain was started outside the app and uses its own environment ({1}).",
+        "你的 {0} 密钥已保存在 Freefall 中，但这个大脑是在应用外启动的，使用它自己的环境（{1}）。",
+    ),
+    (
+        "Port {n} is taken by another program. Quit it, or change the brain URL in Settings.",
+        "端口 {0} 已被其他程序占用。请退出该程序，或在“设置”中更改大脑地址。",
+    ),
+    (
+        "Another program is using port {n}, so Freefall did not connect to it. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain.",
+        "另一个程序正在使用端口 {0}，因此 Freefall 没有连接它。请退出该程序；如果要使用你自己启动的大脑，请在“设置 > 大脑”中关闭“自动启动大脑”。",
+    ),
+    (
+        "Another app holds {q}. Change it in Settings > Shortcuts.",
+        "另一个应用占用了 {0}。请在“设置 > 快捷键”中更改。",
+    ),
+    (
+        "Private mode: open {q} first, then try again.",
+        "私密模式：请先打开 {0}，然后重试。",
+    ),
+    (
+        "no visible window of process {n}; start it first",
+        "未找到进程 {0} 的可见窗口；请先启动该应用。",
+    ),
+    (
+        "no visible window of an app named {q}; start it first. If it runs in Windows Terminal, Private mode cannot share it: Windows Terminal shows it inside a window whose tabs can hold other programs. Start it in a console window of its own (conhost.exe {q}) and try again",
+        "未找到名为 {0} 的可见窗口；请先启动该应用。如果它运行在 Windows Terminal 中，隐私模式无法共享它：Windows Terminal 的标签页可能包含其他程序。请在独立控制台窗口中启动它（conhost.exe {1}）后再重试。",
+    ),
+    (
+        "no visible window of an app named {q}; start it first",
+        "未找到名为 {0} 的可见窗口；请先启动该应用。",
+    ),
+    (
+        "no visible window of {q} on any display",
+        "在任何显示器上都未找到 {0} 的可见窗口。",
+    ),
+    ("The brain stopped: {q}", "大脑已停止：{0}"),
+    ("The brain did not start: {q}", "大脑未能启动：{0}"),
+    ("The brain didn't answer: {q}", "大脑没有回应：{0}"),
+    // models and keys
+    ("{0} needs a key before it can work.", "{0} 需要密钥才能工作。"),
+    ("{0} needs a key.", "{0} 需要密钥。"),
+    ("Your {0} key is already saved.", "你的 {0} 密钥已保存。"),
+    ("Use {0}", "使用 {0}"),
+    ("Paste your {0} key", "粘贴你的 {0} 密钥"),
+    (
+        "Get one at {0}. Kept as {1} in Windows Credential Manager.",
+        "在 {0} 获取。以 {1} 保存在 Windows 凭据管理器中。",
+    ),
+    // disclosure
+    ("{0} ({1} model)", "{0}（{1} 模型）"),
+    ("the Ollama server at {0}", "位于 {0} 的 Ollama 服务器"),
+    ("the speech server at {q}", "位于 {0} 的语音服务器"),
+    ("Transcription failed ({q}).", "语音转写失败（{0}）。"),
+    (
+        "No key for {0}. Set {q}, then restart the brain.",
+        "缺少 {0} 密钥。请在“设置 > 模型”中添加，或设置环境变量 {1} 后重启大脑。",
+    ),
+    (
+        "No key for {0}. Add it in Settings > Models, or set {q}.",
+        "缺少 {0} 密钥。请在“设置 > 模型”中添加，或设置环境变量 {1}。",
+    ),
+    (
+        "No key for {0} speech to text. Add it in Settings > Voice or Settings > Models, or pick a speech model on this PC in Settings > Voice. You can still type.",
+        "缺少 {0} 语音转文字密钥。请在“设置 > 语音”或“设置 > 模型”中添加，或在“设置 > 语音”中选择本机语音模型。你仍然可以打字输入。",
+    ),
+    (
+        "Freefall sends your screen and the text of the app you are using to {0}, while it is running.",
+        "Freefall 运行时，会把你的屏幕和正在使用的应用中的文字发送给{0}。",
+    ),
+    (
+        "Freefall sends your screen, your voice and the text of the app you are using to {0}, while it is running.",
+        "Freefall 运行时，会把你的屏幕、语音和正在使用的应用中的文字发送给{0}。",
+    ),
+    (
+        "Freefall sends your screen and the text of the app you are using to {0}, while it is running. Your voice stays on this PC.",
+        "Freefall 运行时，会把你的屏幕和正在使用的应用中的文字发送给{0}。你的语音留在这台电脑上。",
+    ),
+    (
+        "When you have notes for an app, they go to {0} with requests in that app only.",
+        "当你为某个应用添加了笔记，这些笔记只会在该应用的请求中发送给{0}。",
+    ),
+    ("Only {q}", "仅 {0}"),
+    ("{n} of 6  \u{b7}  {0}", "第 {0}/6 步 \u{b7} {1}"),
+    ("in {n} s", "{0} 秒后"),
+    ("{size} \u{00B7} Downloading {pct}%", "{0} \u{00B7} 正在下载 {1}%"),
+    ("Downloading {n}%", "正在下载 {0}%"),
+    ("New version {q} is available.", "有新版本 {0} 可用。"),
+    ("Freefall {q} is available.", "Freefall {0} 新版本可用。"),
+    ("Freefall {q} is up to date.", "Freefall {0} 已是最新版本。"),
+    ("Marked step {n}", "标记了第 {0} 步"),
+    ("Declined confirmation for \u{201C}{q}\u{201D}.", "已拒绝确认“{0}”。"),
+    ("Listening and watching ({q})", "正在聆听并观察（{0}）"),
+    ("New since you last agreed: {0}.", "自你上次同意后新增：{0}。"),
+    ("Data goes to {0}", "数据发送给{0}"),
+    // model and popover
+    (
+        "Private: only {q}, and it stays on this PC",
+        "隐私：仅 {0}，且留在这台电脑上",
+    ),
+    ("Private: sending only {q} to {1}", "隐私：仅将 {0} 发送给{1}"),
+    (
+        "Private: {q} only, shared with {1} when you ask",
+        "隐私：仅 {0}，在你提问时与{1}共享",
+    ),
+    (
+        "Sending your screen and app text to {0}",
+        "正在把你的屏幕和应用文字发送给{0}",
+    ),
+    (
+        "Shared with {0} when you ask: your screen and app text",
+        "在你提问时与{0}共享：你的屏幕和应用文字",
+    ),
+    (
+        "Freefall asked to confirm \u{201C}{q}\u{201D}. Confirmations aren't on Windows yet, so it was declined.",
+        "Freefall 请求确认“{0}”。Windows 版尚不支持确认，因此已拒绝。",
+    ),
+    ("Pointed at \u{201C}{q}\u{201D}", "指向了“{0}”"),
+    ("Said \u{201C}{q}\u{201D}", "说了“{0}”"),
+    ("Typed \u{201C}{q}\u{201D}", "输入了“{0}”"),
+    ("Typed \"{q}\"", "输入了“{0}”"),
+    ("Pressed {q}", "按下了 {0}"),
+    ("Waited {n} ms", "等待了 {0} 毫秒"),
+    ("Opened {q}", "打开了 {0}"),
+    ("Held {q}", "按住了 {0}"),
+    ("Let go of {q}", "松开了 {0}"),
+    ("{n} min", "{0} 分钟"),
+    ("{n} h", "{0} 小时"),
+    ("{n} m", "{0} 分钟"),
+    ("{n} d", "{0} 天"),
+    ("{n} actions", "{0} 个操作"),
+    ("{n} of 3 allowed", "已允许 {0}/3"),
+    ("{n} action", "{0} 个操作"),
+    ("Today {0}", "今天 {0}"),
+    ("Yesterday {0}", "昨天 {0}"),
+    ("Version {0}", "版本 {0}"),
+    ("Freefall: {0}", "Freefall：{0}"),
+    // onboarding
+    ("Planned {n} steps.", "已规划 {0} 步。"),
+    ("Planned {n} step.", "已规划 {0} 步。"),
+    ("Or try \u{201C}{0}\u{201D} on your screen", "或在你的屏幕上试试“{0}”"),
+    ("Results for {q}: {q}", "“{0}”的搜索结果：{1}"),
+];
+
+/// Joins inside a slot only ("OpenAI and Google"), so that a sentence
+/// with "and" in it is never cut in two.
+const LISTS: &[(&str, &str)] = &[("{0}, {1}", "{0}、{1}"), ("{0} and {1}", "{0}和{1}")];
+
+/// Whole texts.
+const ZH: &[(&str, &str)] = &[
+    ("The foreground app changed.", "前台应用已更改。"),
+    ("Choose a foreground app first.", "请先选择前台应用。"),
+    (
+        "Select the private app again. Its process has changed.",
+        "应用进程已变更。请重新选择隐私模式的应用。",
+    ),
+    (
+        "Allow microphone access in Windows Settings.",
+        "请在 Windows 设置中允许访问麦克风。",
+    ),
+    (
+        "Check microphone access and your speech model in Settings > Voice.",
+        "请检查麦克风权限以及“设置 > 语音”中的语音模型。",
+    ),
+    (
+        "Live provider did not match your selection.",
+        "实时服务商与你的选择不符。",
+    ),
+    (
+        "Choose a Live provider before starting Live.",
+        "启动实时模式前，请选择实时服务商。",
+    ),
+    (
+        "Open Freefall any time from its taskbar icon, or open the app again from Start.",
+        "可随时通过任务栏图标打开 Freefall，或从“开始”菜单重新打开应用。",
+    ),
+    (
+        "It asks first before sends, deletes, purchases, payments and passwords.",
+        "发送、删除、购买、付款和输入密码前，都会先询问你。",
+    ),
+    ("Each reply’s text goes to OpenAI.", "每条回复的文字都会发送至 OpenAI。"),
+    (
+        "Off by default. Answers are always written on screen. This reads them out loud too.",
+        "默认关闭。回复始终以文字显示，开启后还会朗读。",
+    ),
+    (
+        "Your voice stays on this PC, so Live mode stays off. The text of what you say still goes to your model.",
+        "语音保留在本机，因此实时模式关闭。语音转成的文字仍会发送给你的模型。",
+    ),
+    (
+        "Nothing downloads until you pick a model. You can continue without one and pick it later in Settings > Voice.",
+        "选择模型后才会下载。你可以先继续，稍后在“设置 > 语音”中选择。",
+    ),
+    (
+        "No download. Your voice goes with your request, to the companies you agreed to.",
+        "无需下载。语音将随请求一起发送给你同意的公司。",
+    ),
+    (
+        "On-device speech is not part of this brain. You can still use the cloud.",
+        "当前大脑不含本地语音功能。仍可使用云端。",
+    ),
+    (
+        "On-device speech needs Python 3.12 or 3.13 in this brain. You can still use the cloud, or set it up later in Settings > Voice.",
+        "本地语音需要大脑使用 Python 3.12 或 3.13。你也可以使用云端，或稍后在“设置 > 语音”中配置。",
+    ),
+    (
+        "Choose an on-device speech model in Voice to keep speech recognition on this PC.",
+        "在“语音”中选择本地语音模型，即可在本机识别语音。",
+    ),
+    (
+        "Signed-in agents are unavailable on Windows. Set up a provider below.",
+        "Windows 暂不支持已登录的智能体。请在下方设置服务商。",
+    ),
+    ("Signed in on this PC", "已在本机登录"),
+    ("Try “scroll down” again", "再试一次“向下滚动”"),
+    ("See it work first: try “scroll down”", "先看看效果：试试“向下滚动”"),
+    (
+        "Pick a speech model to keep your voice on this PC. Answers appear written on screen.",
+        "选择语音模型以在本机处理语音。回复会显示在屏幕上。",
+    ),
+    (
+        "Freefall can see, hear and act. Nothing more to do here.",
+        "Freefall 已可查看、聆听并操作。无需其他设置。",
+    ),
+    (
+        "It plans every step. Use a key already on this PC, or set one up.",
+        "它会规划每一步。使用本机已有的密钥，或设置新密钥。",
+    ),
+    ("Waited for you", "等待你的时间"),
+    ("No tasks match your search", "没有符合搜索条件的任务"),
+    (
+        "The local dry run could not finish. Check the brain installation and try again.",
+        "本地演练未能完成。请检查大脑是否已安装，然后重试。",
+    ),
+    // providers and companies
+    ("Local", "本地"),
+    ("Demo", "演示"),
+    ("Demo model", "演示模型"),
+    (
+        "One key for many models: openrouter.ai/keys",
+        "一个密钥即可使用多种模型：openrouter.ai/keys",
+    ),
+    (
+        "Runs on this PC with Ollama, no key needed",
+        "用 Ollama 在这台电脑上运行，无需密钥",
+    ),
+    (
+        "A scripted model for a first look: no key, no network",
+        "用于初次体验的脚本模型：无需密钥，不联网",
+    ),
+    ("Alibaba Cloud", "阿里云"),
+    ("Moonshot AI", "月之暗面"),
+    ("Zhipu AI", "智谱 AI"),
+    ("Microsoft", "微软"),
+    ("Amazon", "亚马逊"),
+    ("Google", "谷歌"),
+    // brain
+    (
+        "Freefall could not find its brain. Put freefall-app.exe in the Freefall folder, next to its .venv.",
+        "Freefall 找不到它的大脑。请把 freefall-app.exe 放到 Freefall 文件夹中，与 .venv 放在一起。",
+    ),
+    (
+        "Freefall's built-in brain is damaged. Download Freefall again and replace it.",
+        "Freefall 内置的大脑已损坏。请重新下载 Freefall 并替换它。",
+    ),
+    (
+        "The brain's Python setup is incomplete. In the Freefall folder, run: uv sync",
+        "大脑的 Python 环境不完整。请在 Freefall 文件夹中运行：uv sync",
+    ),
+    (
+        "The brain needs Python 3.11 or newer. In the Freefall folder, run: uv sync",
+        "大脑需要 Python 3.11 或更高版本。请在 Freefall 文件夹中运行：uv sync",
+    ),
+    (
+        "The brain did not start. See brain.log in Freefall's data folder (Settings > Privacy).",
+        "大脑未能启动。请查看 Freefall 数据文件夹中的 brain.log（设置 > 隐私）。",
+    ),
+    (
+        "Starting the Freefall brain on this PC\u{2026}",
+        "正在这台电脑上启动 Freefall 大脑\u{2026}",
+    ),
+    (
+        "Enter a valid ws:// or wss:// address in Settings > Brain.",
+        "请在“设置 > 大脑”中输入有效的 ws:// 或 wss:// 地址。",
+    ),
+    // choice
+    (
+        "This is the Demo model. It is a scripted demo: it shows a plan and where it would act, but it never clicks or types. Pick a real model to get work done.",
+        "这是演示模型。它只是脚本演示：会展示计划和将要操作的位置，但从不点击或输入。要真正完成工作，请选择一个真实模型。",
+    ),
+    (
+        "Demo runs on this PC and never acts. It shows a plan and where it would act. Pick a real model to get work done.",
+        "演示模型在这台电脑上运行，从不实际操作。它会展示计划和将要操作的位置。要真正完成工作，请选择一个真实模型。",
+    ),
+    ("Pick a real model", "选择真实模型"),
+    (
+        "Paste it in Settings > Models, or pick another model.",
+        "请在“设置 > 模型”中粘贴，或选择其他模型。",
+    ),
+    ("Paste it in Settings > Models.", "请在“设置 > 模型”中粘贴。"),
+    // disclosure
+    (
+        "Freefall reads your screen and the text of the app you are using on this PC only, while it is running.",
+        "Freefall 运行时，只在这台电脑上读取你的屏幕和正在使用的应用中的文字。",
+    ),
+    ("Data stays on this PC", "数据留在这台电脑上"),
+    // history
+    ("Today", "今天"),
+    ("Yesterday", "昨天"),
+    ("Earlier", "更早"),
+    ("No tasks yet", "还没有任务"),
+    ("did not finish", "未完成"),
+    (
+        "No actions: the brain answered without acting.",
+        "没有操作：大脑只作了回答，没有执行操作。",
+    ),
+    ("Replay in Dry-run", "以演练模式重放"),
+    ("Copy log", "复制日志"),
+    ("Copied", "已复制"),
+    ("Couldn't copy", "无法复制"),
+    // key check
+    (
+        "Key checked and saved in Windows Credential Manager.",
+        "密钥已验证，并保存在 Windows 凭据管理器中。",
+    ),
+    (
+        "Key accepted and saved, but the company says it is over its limit or out of credit.",
+        "密钥有效并已保存，但服务商表示它已超出限额或余额不足。",
+    ),
+    (
+        "The company refused this key. Check it and paste it again.",
+        "服务商拒绝了这个密钥。请检查后重新粘贴。",
+    ),
+    (
+        "Could not check the key (no connection?). Save it anyway, or try again.",
+        "无法验证密钥（没有网络？）。你可以直接保存，或者重试。",
+    ),
+    (
+        "Saved in Windows Credential Manager, not verified: your custom base URL could not confirm the key.",
+        "已保存在 Windows 凭据管理器中，但未验证：你的自定义 Base URL 无法确认这个密钥。",
+    ),
+    // status and modes
+    ("I understand", "我知道了"),
+    ("Not connected", "未连接"),
+    ("Connecting", "正在连接"),
+    ("Connected", "已连接"),
+    ("Not reachable", "无法连接"),
+    ("Ready", "就绪"),
+    (
+        "Background: click into an app, then open Freefall",
+        "后台：先点进一个应用，再打开 Freefall",
+    ),
+    (
+        "Your screen and app text stay on this PC",
+        "你的屏幕和应用文字留在这台电脑上",
+    ),
+    ("Listening", "正在聆听"),
+    ("Thinking", "正在思考"),
+    ("Working", "正在工作"),
+    ("Paused", "已暂停"),
+    ("Waiting for you", "等你操作"),
+    ("Error", "出错"),
+    ("Done", "完成"),
+    ("timed out", "超时"),
+    ("timed out before the task ended", "任务结束前已超时"),
+    (
+        "It took too long, so Freefall stopped. Try a smaller step.",
+        "用时太长，Freefall 已停止。请尝试更小的一步。",
+    ),
+    ("cannot reach the brain", "无法连接大脑"),
+    (
+        "Freefall can't reach its brain on this PC. Start it, then try again.",
+        "Freefall 无法连接这台电脑上的大脑。请启动它，然后重试。",
+    ),
+    (
+        "The Freefall brain isn't running on this PC. Start it (Freefall Brain in the Start menu), then retry.",
+        "这台电脑上没有运行 Freefall 大脑。请启动它（开始菜单中的 Freefall Brain），然后重试。",
+    ),
+    ("task stopped", "任务已停止"),
+    ("The brain stopped this task.", "大脑停止了这个任务。"),
+    ("Clicked", "已点击"),
+    ("Looked closer", "仔细看了看"),
+    ("Pointed", "已指向"),
+    ("Double-clicked", "已双击"),
+    ("Scrolled", "已滚动"),
+    ("Dragged", "已拖动"),
+    ("Moved", "已移动"),
+    ("Pressed", "已按键"),
+    ("Focused", "已聚焦"),
+    ("Dry-run", "演练"),
+    ("Background", "后台"),
+    ("Drive", "接管"),
+    ("Guide", "指引"),
+    (
+        "Shows what it would do. Nothing is clicked.",
+        "展示它会怎么做，不会点击任何东西。",
+    ),
+    (
+        "Acts in your apps while you keep working. Your pointer stays put.",
+        "在你继续工作的同时操作你的应用，鼠标指针保持不动。",
+    ),
+    (
+        "Uses your real mouse and keyboard. Move to take over.",
+        "使用你真实的鼠标和键盘。移动鼠标即可接手。",
+    ),
+    (
+        "Explains, points and draws. You do the clicking; it never acts.",
+        "讲解、指示并标注。由你来点击，它从不操作。",
+    ),
+    // onboarding
+    ("Agent", "智能体"),
+    ("What is sent", "发送内容"),
+    ("Try it", "试一试"),
+    ("Watch it search a practice app.", "看它在练习应用中搜索。"),
+    ("You said: search the directory for Jev.", "你说：在通讯录中搜索 Jev。"),
+    ("Clicking the search field", "正在点击搜索框"),
+    ("Typing Jev", "正在输入 Jev"),
+    ("Pressing Search", "正在按“搜索”"),
+    ("Done. Your pointer never moved.", "完成。你的鼠标指针一直没动。"),
+    ("scroll down", "向下滚动"),
+    (
+        "Find the most obvious button on screen and say what it does. Dry run: do not change anything.",
+        "找到屏幕上最显眼的按钮，并说明它的作用。演练：不要改变任何东西。",
+    ),
+    ("Continue", "继续"),
+    ("Planning on your screen", "正在你的屏幕上规划"),
+    (
+        "Ran instantly. Dry run, nothing moved.",
+        "已立即运行。演练模式，没有任何移动。",
+    ),
+    ("Nothing was clicked.", "没有点击任何东西。"),
+    ("Pick your agent", "选择你的智能体"),
+    (
+        "It plans every step. Paste a key for a model you use, or run one on this PC.",
+        "它负责规划每一步。粘贴你所用模型的密钥，或在这台电脑上运行一个模型。",
+    ),
+    ("What is sent, and to whom", "发送什么，发给谁"),
+    (
+        "Nothing leaves your PC until you agree.",
+        "在你同意之前，任何内容都不会离开你的电脑。",
+    ),
+    ("Try it safely", "安全地试一试"),
+    (
+        "Optional. A practice app, right here; nothing on your PC is touched.",
+        "可选。这里有一个练习应用，不会动你电脑上的任何东西。",
+    ),
+    ("On", "开"),
+    ("Off", "关"),
+    ("Back", "返回"),
+    ("Skip", "跳过"),
+    ("Agree to what is sent first", "请先同意发送内容"),
+    (
+        "Ollama on this PC. No key, no cloud. Install Ollama and pull the model once; Freefall never downloads it for you.",
+        "在这台电脑上使用 Ollama。无需密钥，不上云。请安装 Ollama 并拉取一次模型；Freefall 不会替你下载。",
+    ),
+    ("Model", "模型"),
+    ("Just looking? Use the Demo model", "只是看看？使用演示模型"),
+    ("Key saved, not verified", "密钥已保存，未验证"),
+    ("Key saved in Credential Manager", "密钥已保存在凭据管理器中"),
+    ("Replace", "替换"),
+    ("Checking", "正在验证"),
+    ("Check and save", "验证并保存"),
+    ("Save without checking", "不验证直接保存"),
+    (
+        "Could not save to Credential Manager. Try again.",
+        "无法保存到凭据管理器。请重试。",
+    ),
+    (
+        "Dry-run and Guide send your whole screen. Background sends only the app you were in when you opened Freefall (Private mode). Freefall's own windows are never in the pictures.",
+        "演练和指引模式会发送你的整个屏幕。后台模式只发送你打开 Freefall 时所在的应用（隐私模式）。Freefall 自己的窗口从不出现在截图中。",
+    ),
+    ("This PC only", "仅限这台电脑"),
+    ("Your screen", "你的屏幕"),
+    ("Show me", "演示给我看"),
+    ("Run again", "再运行一次"),
+    ("Or try a dry run on your own screen", "或在你自己的屏幕上试试演练"),
+    ("Mode", "模式"),
+    ("Background: acts for you", "后台：替你操作"),
+    ("Guide: points, you click", "指引：它来指，你来点"),
+    (
+        "Press Esc twice to stop everything, any time.",
+        "随时按两次 Esc 停止一切。",
+    ),
+    ("Press Esc twice to stop at any time.", "随时按两次 Esc 即可停止。"),
+    (
+        "It never sends, deletes, pays or types a password on its own: on Windows it declines those for now.",
+        "它从不擅自发送、删除、付款或输入密码：在 Windows 上目前会拒绝这些操作。",
+    ),
+    ("Open Freefall at sign-in", "登录时打开 Freefall"),
+    ("Show the companion", "显示伙伴"),
+    (
+        "The Drop beside your pointer, with what Freefall is doing.",
+        "鼠标指针旁的小水滴，显示 Freefall 正在做什么。",
+    ),
+    (
+        "opens Freefall from any app, even when its taskbar icon is hidden.",
+        "可在任何应用中打开 Freefall，即使任务栏图标已隐藏。",
+    ),
+    ("Practice: Directory", "练习：通讯录"),
+    ("Search people", "搜索联系人"),
+    ("Search", "搜索"),
+    ("No search yet", "尚未搜索"),
+    ("\u{201C}Search the directory for Jev\u{201D}", "“在通讯录中搜索 Jev”"),
+    // permissions and voice pages
+    ("Permissions", "权限"),
+    ("Voice", "语音"),
+    ("Practice", "练习"),
+    ("Act in your apps", "在应用中操作"),
+    (
+        "Press buttons and type for you. Stops the moment you touch the mouse. Windows needs no switch for this; apps run as administrator stay out of reach.",
+        "替你点按钮和输入文字。你一碰鼠标就停下。Windows 不需要为此打开任何开关；以管理员身份运行的应用无法操作。",
+    ),
+    ("Screen capture", "屏幕捕获"),
+    (
+        "See your screen, so it knows where to click.",
+        "看到你的屏幕，从而知道该点哪里。",
+    ),
+    ("Microphone", "麦克风"),
+    (
+        "Hear you, once voice comes to Windows. Desktop apps need \u{201C}Let desktop apps access your microphone\u{201D} on.",
+        "在 Windows 版支持语音后听你说话。需要打开“允许桌面应用访问你的麦克风”。",
+    ),
+    ("Act", "操作"),
+    ("See", "看"),
+    ("Hear", "听"),
+    ("Allowed", "已允许"),
+    ("Next", "下一个"),
+    ("Not yet", "尚未允许"),
+    ("Open Settings", "打开设置"),
+    ("All allowed", "全部已允许"),
+    (
+        "Freefall can see and act. Nothing more to do here.",
+        "Freefall 已能看见并操作。这里无需再做什么。",
+    ),
+    ("Let Freefall see, hear and act", "让 Freefall 能看、能听、能操作"),
+    (
+        "Allowed ones fold away. Each button opens the right page in Windows Settings.",
+        "已允许的项目会收起。每个按钮都会打开 Windows 设置中对应的页面。",
+    ),
+    (
+        "Not now? Continue, and turn them on later in Windows Settings > Privacy & security.",
+        "现在不想设置？继续即可，之后可在“Windows 设置 > 隐私和安全性”中打开。",
+    ),
+    ("Talk to it", "和它说话"),
+    (
+        "Voice isn't on Windows yet. Until it comes, you type what you want.",
+        "Windows 版暂不支持语音。在此之前，请输入你想做的事。",
+    ),
+    ("Voice isn't on Windows yet", "Windows 版暂不支持语音"),
+    (
+        "On a Mac you hold a shortcut to talk and pick a speech model here. On Windows this comes later; nothing is recorded and no speech model is downloaded.",
+        "在 Mac 上，你可以在这里设置按住快捷键说话并选择语音模型。Windows 版之后才会支持；现在不会录音，也不会下载任何语音模型。",
+    ),
+    ("Type instead:", "改为输入："),
+    ("opens Freefall in any app.", "可在任何应用中打开 Freefall。"),
+    (
+        "Answers appear written on screen. Skip this step, or continue to the practice run.",
+        "回答会以文字显示在屏幕上。你可以跳过这一步，或继续进入练习。",
+    ),
+    // popover
+    ("Retry", "重试"),
+    ("Other models", "其他模型"),
+    ("Press", "按"),
+    ("to ask from any app", "即可在任何应用中提问"),
+    ("Esc twice stops", "按两次 Esc 停止"),
+    ("OK", "好"),
+    (
+        "Drive mode isn't on Windows yet: it needs your consent screen first.",
+        "Windows 版尚无接管模式：它需要先有你的授权界面。",
+    ),
+    ("What happened", "发生了什么"),
+    ("Answer", "回答"),
+    ("Dismiss", "关闭"),
+    ("Copy", "复制"),
+    ("Now", "当前"),
+    ("Stop", "停止"),
+    ("Recent", "最近"),
+    ("See all", "查看全部"),
+    (
+        "Nothing yet. Ask for something above.",
+        "还没有内容。在上方提出你的请求。",
+    ),
+    ("History", "历史记录"),
+    ("Settings", "设置"),
+    ("Quit", "退出"),
+    ("Ask Freefall to do something", "让 Freefall 帮你做点什么"),
+    // settings
+    ("General", "通用"),
+    ("Models", "模型"),
+    ("Safety", "安全"),
+    ("Shortcuts", "快捷键"),
+    ("Privacy", "隐私"),
+    ("About", "关于"),
+    ("Appearance", "外观"),
+    ("Theme mode", "主题模式"),
+    (
+        "Choose pure white, dark, or match Windows.",
+        "可选择纯白模式、暗黑模式，或跟随 Windows 系统主题。",
+    ),
+    ("Light", "纯白模式"),
+    ("Dark", "暗黑模式"),
+    ("Follow system", "跟随系统"),
+    ("Behaviour", "行为"),
+    ("Follow my pointer when idle", "空闲时跟随鼠标指针"),
+    ("Startup", "启动"),
+    ("Setup", "设置向导"),
+    ("Onboarding", "新手引导"),
+    (
+        "Opens the first-run setup from the start. Your settings and consent stay.",
+        "从头打开首次运行设置。你的设置和同意记录会保留。",
+    ),
+    ("Run onboarding again", "重新运行引导"),
+    ("Language", "语言"),
+    ("Interface language", "界面语言"),
+    ("Brain", "大脑"),
+    ("Start the brain automatically", "自动启动大脑"),
+    (
+        "When nothing answers at a local brain URL, Freefall starts one with your model and keys.",
+        "当本地大脑地址没有响应时，Freefall 会用你的模型和密钥启动一个大脑。",
+    ),
+    ("Provider and model", "服务商和模型"),
+    ("API keys", "API 密钥"),
+    ("Key", "密钥"),
+    ("Saved in Credential Manager", "已保存在凭据管理器中"),
+    ("Paste the key", "粘贴密钥"),
+    ("Save", "保存"),
+    (
+        "Keys stay in Windows Credential Manager. Freefall hands the selected model's key (and the OpenAI key, for voice and the safety check) only to the brain it starts on this PC, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain.",
+        "密钥保存在 Windows 凭据管理器中。Freefall 只会把所选模型的密钥（以及用于语音和安全检查的 OpenAI 密钥）作为进程环境变量，交给它在这台电脑上启动的大脑：从不经过网络，从不写入文件或日志。保存密钥或更换模型会重启该大脑。",
+    ),
+    ("Esc twice, always on", "按两次 Esc，始终有效"),
+    ("Confirmations", "确认"),
+    (
+        "Freefall declines anything the brain asks to confirm (send, delete, pay, password) until confirmation pills come to Windows.",
+        "在 Windows 版支持确认按钮之前，Freefall 会拒绝大脑请求确认的任何操作（发送、删除、付款、密码）。",
+    ),
+    ("Allow Drive mode", "允许接管模式"),
+    (
+        "Not on Windows yet: Drive needs its consent screen and a test on a real desktop first.",
+        "Windows 版暂不支持：接管模式需要先有授权界面，并在真实桌面上测试。",
+    ),
+    ("Keys", "按键"),
+    ("Open Freefall", "打开 Freefall"),
+    ("Stop everything", "停止一切"),
+    (
+        "Esc twice always stops everything and cannot be changed. Where an input method uses Ctrl+Space, Freefall takes Ctrl+Alt+Space instead.",
+        "按两次 Esc 总能停止一切，且无法更改。如果输入法占用了 Ctrl+Space，Freefall 会改用 Ctrl+Alt+Space。",
+    ),
+    ("What leaves your PC", "什么会离开你的电脑"),
+    ("Dry-run and Guide", "演练和指引"),
+    (
+        "Your screen and the text of the app you're in, each time you ask.",
+        "每次提问时，你的屏幕和当前应用中的文字。",
+    ),
+    (
+        "Only the app you were in when you opened Freefall (Private mode).",
+        "只有你打开 Freefall 时所在的应用（隐私模式）。",
+    ),
+    ("Freefall's own windows", "Freefall 自己的窗口"),
+    (
+        "The popover and the companion are never in the pictures.",
+        "弹出面板和伙伴从不出现在截图中。",
+    ),
+    ("On this PC", "在这台电脑上"),
+    ("Settings and history.", "设置和历史记录。"),
+    ("Open folder", "打开文件夹"),
+    ("Clear history", "清除历史记录"),
+    (
+        "Freefall sees your screen and works in your apps when you ask. Open source, MIT licensed.",
+        "在你需要时，Freefall 能看懂你的屏幕并在你的应用中工作。开源，MIT 许可。",
+    ),
+    // app notices, tray and windows
+    (
+        "Ctrl+Space switches your input method, so Freefall talks with Ctrl+Shift+Space on this PC.",
+        "Ctrl+Space 用于切换输入法，因此在这台电脑上按 Ctrl+Shift+Space 与 Freefall 对话。",
+    ),
+    (
+        "Another app holds Ctrl+Space, so Freefall talks with Ctrl+Shift+Space on this PC.",
+        "另一个应用占用了 Ctrl+Space，因此在这台电脑上按 Ctrl+Shift+Space 与 Freefall 对话。",
+    ),
+    (
+        "Live mode is unavailable while Voice stays on this PC is turned on.",
+        "开启“语音留在这台电脑上”时，无法使用实时模式。",
+    ),
+    (
+        "Want to share one app only? Private mode blacks out everything else.",
+        "只想共享一个应用？私密模式会把其他内容全部遮黑。",
+    ),
+    (
+        "When you have notes for an app, they stay on this PC with requests in that app only.",
+        "当你为某个应用添加了笔记，这些笔记留在这台电脑上，只用于该应用中的请求。",
+    ),
+    (
+        "Private mode: pick an app to share in Settings.",
+        "私密模式：请在“设置”中选择要共享的应用。",
+    ),
+    (
+        "Plans with your ChatGPT plan through the Codex CLI you signed in with. No API key; Freefall only runs the CLI and never reads your Codex sign-in.",
+        "通过你已登录的 Codex CLI，使用你的 ChatGPT 套餐进行规划。无需 API 密钥；Freefall 只运行该 CLI，从不读取你的 Codex 登录信息。",
+    ),
+    (
+        "The brain Freefall started is not running, so Freefall did not connect. Retry, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain.",
+        "Freefall 启动的大脑没有在运行，因此 Freefall 没有连接。请重试；如果要使用你自己启动的大脑，请在“设置 > 大脑”中关闭“自动启动大脑”。",
+    ),
+    (
+        "Enter a ws:// address on this PC (127.0.0.1, localhost or [::1]) in Settings > Brain.",
+        "请在“设置 > 大脑”中输入这台电脑上的 ws:// 地址（127.0.0.1、localhost 或 [::1]）。",
+    ),
+    (
+        "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it.",
+        "另一个程序在大脑的端口上应答，但无法证明它是 Freefall 启动的大脑。没有向它发送任何内容。",
+    ),
+    (
+        "The brain closed the connection before the session started.",
+        "会话开始前，大脑关闭了连接。",
+    ),
+    (
+        "No shortcut is free for Freefall; open it from its icon in the taskbar corner.",
+        "没有可供 Freefall 使用的快捷键；请从任务栏角落的图标打开它。",
+    ),
+    ("History\u{2026}", "历史记录\u{2026}"),
+    ("Settings\u{2026}", "设置\u{2026}"),
+    ("Quit Freefall", "退出 Freefall"),
+    ("Freefall companion", "Freefall 伙伴"),
+    (
+        "Voice isn't on Windows yet. Type what you want, then press Enter.",
+        "Windows 版暂不支持语音。请输入你想做的事，然后按 Enter。",
+    ),
+    (
+        "Read what is sent and to whom, then press I understand.",
+        "请阅读发送什么、发给谁，然后点“我知道了”。",
+    ),
+    ("Freefall History", "Freefall 历史记录"),
+    ("Freefall Settings", "Freefall 设置"),
+    ("Set up Freefall", "设置 Freefall"),
+    (
+        "Background mode acts in one app: click into it, then open Freefall again.",
+        "后台模式只在一个应用中操作：请先点进该应用，再重新打开 Freefall。",
+    ),
+    ("Freefall could not start", "Freefall 无法启动"),
+    ("that app has closed", "那个应用已关闭"),
+    ("pid:N needs a number", "pid:N 需要一个进程号数字"),
+    (
+        "Private mode cannot share Windows Terminal: its tabs can hold other programs, so the agent could see or type into the wrong one. Start the shell in a console window of its own (for example conhost.exe powershell) and name the shell instead (--private powershell)",
+        "隐私模式无法共享 Windows Terminal：它的标签页可能包含其他程序，智能体可能会看到或输入到错误的标签页。请在独立的控制台窗口中启动该终端（例如 conhost.exe powershell），并改选对应的终端程序（--private powershell）。",
+    ),
+    ("the app", "该应用"),
+    ("no display", "没有显示器"),
+    // 7-screen / 6-step onboarding & Mac 1:1 parity
+    ("Welcome", "欢迎"),
+    ("Say what you want done.", "说出你想做的事。"),
+    (
+        "Freefall sees your screen and does it.",
+        "Freefall 能看懂你的屏幕并帮你完成。",
+    ),
+    ("Get started", "开始使用"),
+    (
+        "Six short steps. Change anything later in Settings.",
+        "只需简短六步，之后随时可在“设置”中修改。",
+    ),
+    ("Pick your model", "选择你的模型"),
+    (
+        "It plans every step. Each option says who gets your data.",
+        "它负责规划每一步。每个选项都会写明数据发给谁。",
+    ),
+    ("ChatGPT plan", "ChatGPT 订阅"),
+    ("Use my ChatGPT plan", "使用我的 ChatGPT 订阅"),
+    ("OpenAI key", "OpenAI 密钥"),
+    ("Other providers", "其他服务商"),
+    ("Fully local", "完全本地"),
+    ("Selected", "已选择"),
+    ("Ollama, on this PC", "Ollama（本机）"),
+    ("Checking for the Codex CLI", "正在检测 Codex CLI"),
+    (
+        "Codex CLI not found. Install it, then run codex login in Terminal.",
+        "未找到 Codex CLI。请先安装，然后在终端中运行 codex login。",
+    ),
+    (
+        "Codex CLI found, signed in with ChatGPT.",
+        "已找到 Codex CLI，已使用 ChatGPT 登录。",
+    ),
+    (
+        "Codex is signed in with an API key, not a ChatGPT plan. Run codex login and pick ChatGPT.",
+        "Codex 当前使用 API 密钥登录，而非 ChatGPT 订阅。请运行 codex login 并选择 ChatGPT。",
+    ),
+    (
+        "Codex CLI found but not signed in. Run codex login in Terminal.",
+        "已找到 Codex CLI，但尚未登录。请在终端中运行 codex login。",
+    ),
+    (
+        "Codex CLI found; could not tell if it is signed in.",
+        "已找到 Codex CLI，但无法确认登录状态。",
+    ),
+    (
+        "Your ChatGPT subscription, through the Codex CLI. No API key.",
+        "通过 Codex CLI 使用你的 ChatGPT 订阅，无需 API 密钥。",
+    ),
+    (
+        "ChatGPT plan needs Codex CLI signed in with ChatGPT.",
+        "ChatGPT 订阅需要 Codex CLI 使用 ChatGPT 登录。",
+    ),
+    (
+        "Codex CLI is signed in with ChatGPT on this PC.",
+        "这台电脑上的 Codex CLI 已使用 ChatGPT 登录。",
+    ),
+    (
+        "Uses your own Codex CLI (codex login), no API key",
+        "使用你本机的 Codex CLI（codex login），无需 API 密钥",
+    ),
+    (
+        "Your own API key, kept in Windows Credential Manager.",
+        "使用你自己的 API 密钥，保存在 Windows 凭据管理器中。",
+    ),
+    (
+        "OpenRouter, Anthropic, Gemini or DeepSeek, with your key.",
+        "使用你自己的密钥接入 OpenRouter、Anthropic、Gemini 或 DeepSeek。",
+    ),
+    (
+        "Ollama on this PC. No key, no cloud.",
+        "在这台电脑上运行 Ollama。无需密钥，不上云。",
+    ),
+    (
+        "Install Ollama and pull the model once. Freefall never downloads it for you.",
+        "请安装 Ollama 并拉取一次模型。Freefall 不会替你下载。",
+    ),
+    ("Signed in", "已登录"),
+    ("Not signed in", "未登录"),
+    ("Check again", "重新检测"),
+    ("Save key", "保存密钥"),
+    ("Share", "共享范围"),
+    ("Whole screen", "整个屏幕"),
+    ("Private mode: one app", "隐私模式：仅一个应用"),
+    ("App to share", "要共享的应用"),
+    ("Pick an app", "选择应用"),
+    ("One app", "单个应用"),
+    ("Only One app", "仅单个应用"),
+    (
+        "Private mode: pick an app to share.",
+        "隐私模式：请选择一个要共享的应用。",
+    ),
+    (
+        "Want to share one app only? Private mode blacks out everything else. Turn it on here or later in Settings > Privacy.",
+        "只想共享一个应用？隐私模式会把其他所有内容涂黑。可在此处开启，或稍后在“设置 > 隐私”中开启。",
+    ),
+    (
+        "Freefall reads your screen, your voice and the text of the app you are using on this PC only, while it is running.",
+        "Freefall 运行时，只在这台电脑上读取你的屏幕、语音和正在使用的应用中的文字。",
+    ),
+    (
+        "Memory is on: your requests also carry a short list of your recent tasks and stated preferences, kept only on this PC in ~/.freefall.",
+        "记忆已开启：你的请求还会附带近期任务与偏好的简短列表，仅保存在本机 ~/.freefall 中。",
+    ),
+    (
+        "Memory is on: a short list of your recent tasks and stated preferences is kept only on this PC in ~/.freefall.",
+        "记忆已开启：近期任务与偏好的简短列表仅保存在本机 ~/.freefall 中。",
+    ),
+    ("Accessibility", "辅助功能"),
+    ("Screen Recording", "屏幕录制"),
+    (
+        "Press buttons and type for you. Stops the moment you touch the mouse.",
+        "替你点击按钮和输入文字。你一碰鼠标就会立即停止。",
+    ),
+    (
+        "Hear you while you hold the talk keys.",
+        "在你按住说话快捷键时听你说话。",
+    ),
+    (
+        "Each one opens the right page in Windows Settings.",
+        "每一项都会打开 Windows 设置中对应的页面。",
+    ),
+    (
+        "Not now? Continue, and turn them on later in Settings > Privacy.",
+        "现在不想设置？继续即可，之后可在“设置 > 隐私”中开启。",
+    ),
+    (
+        "Answers appear written on screen. Speaking them is up to you.",
+        "回答会以文字显示在屏幕上。是否朗读出来由你决定。",
+    ),
+    ("Hold", "按住"),
+    ("to talk, in any app.", "即可在任何应用中说话。"),
+    ("Speech to text", "语音转文字"),
+    ("Cloud", "云端"),
+    (
+        "Speech turns into text on this PC (local Whisper or on-device model). Live stays off.",
+        "语音会在这台电脑上转为文字（本地 Whisper 或端侧模型）。实时模式保持关闭。",
+    ),
+    (
+        "Your voice is sent with your request, to the companies on the previous screen.",
+        "你的语音会随请求一起发送给上一页列出的服务商。",
+    ),
+    ("Also speak replies", "同时朗读回答"),
+    (
+        "Off by default. Answers are always written on screen; this reads them out loud too.",
+        "默认关闭。回答始终会以文字显示在屏幕上；开启后也会朗读出来。",
+    ),
+    ("Play a test reply", "播放测试语音"),
+    (
+        "Spoken on this PC. Nothing leaves it.",
+        "在本机朗读，没有任何数据离开电脑。",
+    ),
+    ("Each reply's text goes to OpenAI.", "每条回答的文字会发送给 OpenAI。"),
+    (
+        "Needs an OpenAI key. Until then it speaks on this PC.",
+        "需要 OpenAI 密钥。在此之前将使用本机朗读。",
+    ),
+    ("Found one result", "找到 1 条结果"),
+    (
+        "Jev Lindqvist, Design. Opened in Directory.",
+        "Jev Lindqvist，设计部。已在通讯录中打开。",
+    ),
+    ("Modes", "模式"),
+    ("How it works with you", "与你协作的方式"),
+    (
+        "Background is the default. You can stop it any time.",
+        "默认为后台模式，你可以随时停止它。",
+    ),
+    ("Default", "默认"),
+    (
+        "Explains, points and draws. You do the clicking.",
+        "讲解、指示并标注，由你点击。",
+    ),
+    ("Never acts", "从不直接操作"),
+    ("Private mode", "隐私模式"),
+    (
+        "Shares one app you pick. Everything else is blacked out.",
+        "只共享你指定的一个应用，其余内容全部涂黑。",
+    ),
+    (
+        "It asks first only before sends, deletes, purchases, payments and passwords.",
+        "仅在发送、删除、购买、付款和输入密码前先征求你的同意。",
+    ),
+    (
+        "Asking first is off. Turn it on in Settings > Safety.",
+        "事前确认已关闭。可在“设置 > 安全”中开启。",
+    ),
+    ("First try", "初次体验"),
+    (
+        "A practice app, right here. Nothing on your PC is touched.",
+        "这里有一个练习应用，不会动你电脑上的任何东西。",
+    ),
+    (
+        "Starts Freefall automatically when you sign in to Windows.",
+        "登录 Windows 时自动启动 Freefall。",
+    ),
+    ("Remember my recent tasks", "记住我最近的任务"),
+    (
+        "Kept on this PC. A short summary goes with each request.",
+        "保存在本机，每次请求附带简短摘要。",
+    ),
+    (
+        "You can change all of this in Settings.",
+        "这些设置之后都可以在“设置”中更改。",
+    ),
+    // Popover, Confirmations, Live, Settings parity strings
+    ("Live", "实时对话"),
+    ("Listening and watching", "正在听你说话并观察屏幕"),
+    ("Talk while it watches and acts", "边看边操作，同时与你语音对话"),
+    ("Insert", "插入"),
+    ("Inserting", "正在插入"),
+    ("Inserted", "已插入"),
+    ("Cancel", "取消"),
+    ("Do it now", "立即执行"),
+    ("Download\u{2026}", "下载\u{2026}"),
+    ("Later", "稍后"),
+    ("Check for Updates\u{2026}", "检查更新\u{2026}"),
+    ("Check for updates once a day", "每天检查一次更新"),
+    ("Check for updates now", "立即检查更新"),
+    ("You're up to date.", "已是最新版本。"),
+    ("Input mode", "运行模式"),
+    ("Speed", "速度"),
+    ("Careful", "谨慎"),
+    ("Normal", "正常"),
+    ("Fast", "快速"),
+    ("Slow", "较慢"),
+    ("Drawing on screen", "屏幕标注"),
+    ("Let Freefall draw on my screen", "允许 Freefall 在屏幕上标注"),
+    (
+        "Boxes, arrows, numbered steps, notes and written answers. Esc clears them; click one to dismiss it.",
+        "方框、箭头、步骤编号、提示卡和文字回答。按 Esc 清除全部；点击可关闭单条。",
+    ),
+    ("Let the model see its drawings", "允许模型看到自己的标注"),
+    (
+        "On: the drawings are in the screenshots, so the model can check where it drew. Private mode never includes them.",
+        "开启后截图会包含标注，便于模型核对位置。隐私模式下绝不包含标注。",
+    ),
+    ("Pointer speed", "伙伴移动速度"),
+    (
+        "Ask before sending, deleting, paying or entering a password",
+        "发送、删除、付款或输入密码前先询问",
+    ),
+    (
+        "Off: Freefall still asks before sensitive actions such as payments, signatures and entering passwords.",
+        "关闭后，付款、签名和输入密码等敏感操作仍需确认。",
+    ),
+    ("Countdown", "倒计时"),
+    (
+        "How long a confirmation waits. If you don't choose Now, Freefall does not do it.",
+        "确认等待秒数。如果你未点击“立即执行”，Freefall 不会执行该操作。",
+    ),
+    (
+        "Drive uses your real mouse and keyboard. Press Esc twice to stop.",
+        "接管模式会使用你的真实鼠标和键盘。按两次 Esc 立即停止。",
+    ),
+    ("Pointer tolerance", "接手灵敏度"),
+    ("Sensitive", "灵敏"),
+    ("Standard", "标准"),
+    ("Assistive", "宽松"),
+    ("Push to talk (hold)", "按住说话"),
+    ("Open the command box", "打开命令框"),
+    ("Also stop with", "额外停止快捷键"),
+    ("Confirm / cancel", "确认 / 取消"),
+    ("Press keys\u{2026}", "请按下快捷键\u{2026}"),
+    ("Clear", "清除"),
+    ("Restore default", "恢复默认"),
+    ("System default", "系统默认"),
+    ("Format", "音频格式"),
+    ("24 kHz mono, 40 ms chunks", "24 kHz 单声道，40 毫秒分片"),
+    ("Voice stays on this PC", "语音留在本机"),
+    ("Speech language", "语音识别语言"),
+    ("Detect automatically", "自动检测"),
+    ("Models on this PC", "本机语音模型"),
+    ("Download", "下载"),
+    ("Try again", "重试"),
+    ("In use", "使用中"),
+    ("Use", "使用"),
+    ("Remove", "移除"),
+    ("Spoken replies", "语音播报"),
+    ("Speak replies", "朗读回答"),
+    ("Voice engine", "语音引擎"),
+    ("OpenAI (cloud)", "OpenAI（云端）"),
+    ("Voice choice", "声音"),
+    ("Rate", "语速"),
+    ("Test", "测试"),
+    ("What the model sees", "模型可见内容"),
+    ("Let the model see Freefall", "允许模型看到 Freefall 窗口"),
+    (
+        "Off: the companion, pills and popover are hidden from screen capture.",
+        "关闭时，伙伴、提示胶囊和弹出面板都会从截图中隐藏。",
+    ),
+    ("Memory", "记忆"),
+    ("Remember my recent tasks and preferences", "记住我最近的任务和偏好"),
+    ("Nothing remembered yet.", "还没有记住任何内容。"),
+    ("Clear memory", "清除记忆"),
+    ("Preference", "偏好"),
+    ("Task", "任务"),
+    ("Notes for one app", "单应用笔记"),
+    ("Choose a running app", "选择运行中的应用"),
+    ("One line, up to 200 characters", "单行笔记，最多 200 字"),
+    ("Add note", "添加笔记"),
+    ("Search tasks", "搜索任务"),
+    ("Send", "发送"),
+    ("Think", "思考"),
+    ("App", "应用"),
+    ("Check", "核对"),
+    ("Balanced", "均衡"),
+    (
+        "Careful waits for the screen to settle after every step.",
+        "谨慎模式在每一步后等待屏幕稳定。",
+    ),
+    (
+        "Asks GitHub for a newer release and only tells you; nothing downloads without your OK.",
+        "向 GitHub 查询更新并仅做提示；未经你同意绝不下载。",
+    ),
+    (
+        "The microphone opens while you hold the talk keys, and stays open while Live is on.",
+        "按住说话键时开启麦克风，开启实时对话时持续打开。",
+    ),
+    (
+        "Your speech is turned into text on this PC, never sent to a cloud service. Live mode stays off while this is on.",
+        "你的语音在本机转为文字，不会发送到云端。开启此项时实时对话保持关闭。",
+    ),
+    (
+        "The language you speak. Applies to the brain Freefall starts.",
+        "你使用的口语语言，应用于 Freefall 启动的大脑。",
+    ),
+    ("Automatic", "自动"),
+    ("On-device speech models", "本机语音模型"),
+    ("Active", "使用中"),
+    ("Checking\u{2026}", "检查中\u{2026}"),
+    ("Unavailable", "不可用"),
+    (
+        "Speaks one sample line in the chosen voice. No microphone needed.",
+        "用所选声音朗读一句示例，无需麦克风。",
+    ),
+    ("Check sign-in", "检查登录状态"),
+    (
+        "How long a confirmation waits. If you don't choose Do it now, Freefall does not do it.",
+        "确认等待秒数。如果你未选择“立即执行”，Freefall 不会执行该操作。",
+    ),
+    ("Press shortcut\u{2026}", "请按下快捷键\u{2026}"),
+    ("Not set", "未设置"),
+    ("Restore Ctrl+Space", "恢复 Ctrl+Space"),
+    (
+        "Esc twice always stops everything and cannot be changed. Click a shortcut button, then press your new modifier + key combination.",
+        "连按两次 Esc 始终立即停止且不可更改。点击快捷键按钮后按下新的组合键。",
+    ),
+    (
+        "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.",
+        "只发送该应用的窗口，其余区域全部遮黑；Freefall 仅在该应用内读取和操作。",
+    ),
+    (
+        "Kept only on this PC in ~/.freefall/memory.json. A short summary goes to the model you picked with each request.",
+        "仅保存在本机 ~/.freefall/memory.json 中，每次请求附带简短摘要发给你选择的模型。",
+    ),
+    ("Per-app instructions", "单应用说明"),
+    (
+        "Instructions the model follows in one app only. Sent only while that app is the target or in front.",
+        "模型仅在特定应用中遵循的说明，只有在该应用为目标或位于前台时才会发送。",
+    ),
+    ("Note", "笔记"),
+    (
+        "Manage microphone access in Windows Privacy Settings.",
+        "在 Windows 隐私设置中管理麦克风权限。",
+    ),
+    ("Updates", "更新"),
+    ("Check for Updates", "检查更新"),
+    ("Check now", "立即检查"),
+    ("Clear drawings", "清除屏幕标注"),
+    ("Setup guide\u{2026}", "设置引导\u{2026}"),
+    (
+        "Install the local-stt extra (onnx-asr) in the brain runtime",
+        "请在 Brain 环境中安装 local-stt（onnx-asr）扩展",
+    ),
+    (
+        "On-device speech needs Python 3.12 or 3.13",
+        "本机语音识别需要 Python 3.12 或 3.13",
+    ),
+    ("Search history", "搜索历史记录"),
+    ("No matching tasks", "没有匹配的任务"),
+    ("to talk from any app", "在任意应用中说话"),
+    ("Instant: \u{201C}scroll down\u{201D}", "快捷指令：“向下滚动”"),
+    (
+        "Turn on Drive mode in Settings > Safety first.",
+        "请先在“设置 > 安全”中开启接管模式。",
+    ),
+    (
+        "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing.",
+        "演示模型始终以试运行（或引导模式）运行：只规划，不执行任何点击。",
+    ),
+    ("Copied area", "复制了区域"),
+    ("Highlighted", "高亮了区域"),
+    ("Circled", "圈出了区域"),
+    ("Added note", "添加了标注"),
+    ("Drew on screen", "在屏幕上绘制"),
+    ("Erased drawing", "擦除了标注"),
+    ("Cleared drawings", "清除了全部标注"),
+    ("Showed answer", "显示了回答"),
+    ("Hearing you", "正在听你说话"),
+    ("Speaking", "正在播报"),
+    ("Starting Live\u{2026}", "正在开启实时对话\u{2026}"),
+    ("Inserting\u{2026}", "正在插入\u{2026}"),
+    ("Cancelled", "已取消"),
+    ("Timed out", "已超时"),
+    ("Checking for updates\u{2026}", "正在检查更新\u{2026}"),
+    ("Could not check for updates right now.", "暂时无法检查更新。"),
+    ("Freefall brain runtime not found.", "未找到 Freefall 大脑运行环境。"),
+    (
+        "Hi, this is Freefall. Answers appear on screen, and I can read them out loud too.",
+        "你好，我是 Freefall。回答会显示在屏幕上，我也可以把它们读出来。",
+    ),
+    ("Found one result: Jev Lindqvist.", "找到 1 条结果：Jev Lindqvist。"),
+    // Voice languages, local speech model notes, pointer tolerance & runtime notices
+    ("Spanish", "西班牙语"),
+    ("French", "法语"),
+    ("German", "德语"),
+    ("Portuguese (Brazil)", "葡萄牙语（巴西）"),
+    ("Arabic", "阿拉伯语"),
+    ("Hindi", "印地语"),
+    ("Japanese", "日语"),
+    ("Korean", "韩语"),
+    ("Russian", "俄语"),
+    ("Italian", "意大利语"),
+    (
+        "Fast, accurate, 25 European languages.",
+        "快速准确，支持 25 种欧洲语言。",
+    ),
+    (
+        "Lightweight multilingual model (English, German, French, Spanish).",
+        "轻量多语种模型（英、德、法、西语）。",
+    ),
+    (
+        "Smallest download, 99 languages including Chinese.",
+        "体积最小，支持含中文在内的 99 种语言。",
+    ),
+    (
+        "Best accuracy across 99 languages including Chinese.",
+        "准确率最高，支持含中文在内的 99 种语言。",
+    ),
+    ("Download failed", "下载失败"),
+    ("Not available on this PC", "此电脑暂不支持"),
+    ("The download stopped. Try again.", "下载已中断，请重试。"),
+    ("Small mouse nudges stop Drive at once.", "轻微移动鼠标即立刻停止接管。"),
+    (
+        "Ignores accidental bump; deliberate movement stops Drive.",
+        "忽略轻微误触；明显移动鼠标时停止接管。",
+    ),
+    (
+        "Allows wider pointer drift before taking over.",
+        "允许更大幅度的指针漂移后再接管。",
+    ),
+    ("Insert did not run", "未能插入内容"),
+    (
+        "Private mode inserts only into the shared app; switch to it first",
+        "隐私模式仅可插入到已共享的应用，请先切换到该应用",
+    ),
+    (
+        "Include Ctrl, Alt, Shift or Win in a shortcut.",
+        "快捷键需包含 Ctrl、Alt、Shift 或 Win 修饰键。",
+    ),
+    ("No speech heard", "未检测到语音"),
+    ("Still transcribing, try again", "仍在转写中，请稍后再试"),
+    ("No audio: hold the talk keys", "未录到声音：请按住说话快捷键"),
+    ("Could not update app notes.", "无法更新单应用说明。"),
+    ("Could not read notes response.", "无法读取笔记响应。"),
+    // Independent Cloud Speech API (Settings > Voice)
+    ("Cloud speech API", "云端语音 API"),
+    ("Provider", "服务商"),
+    ("OpenAI-compatible", "OpenAI 兼容"),
+    ("Reset", "恢复默认"),
+    ("API URL", "接口地址"),
+    ("API key", "独立 API Key"),
+    (
+        "Paused while Voice stays on this PC is on.",
+        "已开启“语音留在本机”，云端语音 API 当前暂停生效。",
+    ),
+    (
+        "Optional. Configure a separate speech-to-text endpoint, model and key without changing your main model.",
+        "可选。独立配置语音转文字接口地址、模型和密钥，不影响主模型设置。",
+    ),
+    (
+        "DeepSeek ASR uses a single built-in model.",
+        "DeepSeek 语音识别固定使用内置模型。",
+    ),
+    (
+        "Kept in Windows Credential Manager (usually required for custom cloud APIs).",
+        "保存在 Windows 凭据管理器中（自定义云端语音接口通常需要填写）。",
+    ),
+    (
+        "Optional. Kept in Windows Credential Manager; leave blank to reuse your main key.",
+        "可选，保存在 Windows 凭据管理器中；留空时复用主模型密钥。",
+    ),
+    (
+        "Enter an https:// URL (or http:// on this PC only), without a username, password, query or fragment.",
+        "请输入 https:// 地址（仅本机允许 http://），且不能包含用户名、密码、查询参数或锚点。",
+    ),
+    (
+        "Use https:// for a remote speech API (http:// is allowed only on this PC).",
+        "远程语音 API 必须使用 https://（仅本机允许 http://）。",
+    ),
+    ("Speech service timed out. Try again.", "语音服务超时，请重试。"),
+    ("Cannot reach the speech service.", "无法连接语音服务，请检查接口地址。"),
+    (
+        "Speech service connection failed.",
+        "语音服务连接失败，请检查网络或接口地址。",
+    ),
+    ("Transcription failed. Try typing.", "语音转写失败，请尝试打字输入。"),
+    (
+        "On-device speech failed. Try typing.",
+        "本机语音转写失败，请尝试打字输入。",
+    ),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn z(s: &str) -> String {
+        translate(Lang::Zh, s)
+    }
+
+    #[test]
+    fn english_is_unchanged() {
+        assert_eq!(translate(Lang::En, "Settings"), "Settings");
+        assert_eq!(tr("Settings"), "Settings");
+    }
+
+    #[test]
+    fn whole_texts_and_spacing() {
+        assert_eq!(z("Settings"), "设置");
+        assert_eq!(z("   Back"), "   返回");
+        assert_eq!(z("Freefall"), "Freefall");
+        assert_eq!(z("some words from a user"), "some words from a user");
+    }
+
+    #[test]
+    fn templates_fill_and_translate_slots() {
+        assert_eq!(z("Use OpenAI"), "使用 OpenAI");
+        assert_eq!(
+            z("Port 8765 is taken by another program. Quit it, or change the brain URL in Settings."),
+            "端口 8765 已被其他程序占用。请退出该程序，或在“设置”中更改大脑地址。"
+        );
+        assert_eq!(z("Data goes to OpenAI and Google"), "数据发送给OpenAI和谷歌");
+        assert_eq!(
+            z("Data goes to OpenRouter, Google and OpenAI"),
+            "数据发送给OpenRouter、谷歌和OpenAI"
+        );
+        assert_eq!(z("3 min"), "3 分钟");
+        assert_eq!(z("Planned 4 steps."), "已规划 4 步。");
+        // A number slot takes only a number.
+        assert_eq!(z("many min"), "many min");
+    }
+
+    #[test]
+    fn lines_parts_and_sentences() {
+        assert_eq!(
+            z("Today 14:02 \u{b7} Dry-run \u{b7} 3 actions \u{b7} 1.2 s"),
+            "今天 14:02 \u{b7} 演练 \u{b7} 3 个操作 \u{b7} 1.2 s"
+        );
+        assert_eq!(z("Settings\nHistory"), "设置\n历史记录");
+        assert_eq!(
+            z("Planned 2 steps. Nothing was clicked."),
+            "已规划 2 步。没有点击任何东西。"
+        );
+        assert_eq!(
+            z("OpenAI needs a key. Paste it in Settings > Models."),
+            "OpenAI 需要密钥。请在“设置 > 模型”中粘贴。"
+        );
+        assert_eq!(
+            z(
+                "Freefall sends your screen and the text of the app you are using to OpenAI, while it is running. Press Esc twice to stop at any time."
+            ),
+            "Freefall 运行时，会把你的屏幕和正在使用的应用中的文字发送给OpenAI。随时按两次 Esc 即可停止。"
+        );
+        // An unknown sentence stays, the known one is translated.
+        assert_eq!(
+            z("Something odd. Nothing was clicked."),
+            "Something odd. 没有点击任何东西。"
+        );
+    }
+
+    #[test]
+    fn what_the_user_typed_is_kept() {
+        assert_eq!(z("Typed \u{201C}Done\u{201D}"), "输入了“Done”");
+        assert_eq!(z("Said \u{201C}Settings\u{201D}"), "说了“Settings”");
+    }
+
+    #[test]
+    fn a_long_notice_then_a_sentence() {
+        let t = format!("{} Your OpenAI key is already saved.", crate::ui::choice::DEMO_NOTICE);
+        assert!(z(&t).starts_with("这是演示模型。"), "{}", z(&t));
+        assert!(z(&t).ends_with("你的 OpenAI 密钥已保存。"));
+    }
+
+    #[test]
+    fn a_sentence_with_and_is_not_split() {
+        assert_eq!(z("cats and dogs"), "cats and dogs");
+    }
+
+    #[test]
+    fn every_template_parses() {
+        for (en, cn) in TEMPLATES.iter().chain(LISTS) {
+            let slots = pieces(en).iter().filter(|p| !matches!(p, Piece::Lit(_))).count();
+            for i in 0..slots {
+                assert!(cn.contains(&format!("{{{i}}}")), "{en}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_duplicate_keys() {
+        let mut seen = std::collections::HashSet::new();
+        for (en, _) in ZH {
+            assert!(seen.insert(*en), "duplicate {en}");
+        }
+    }
+
+    #[test]
+    fn settings_default_to_english() {
+        assert_eq!(Lang::default(), Lang::En);
+        assert_eq!(serde_json::to_string(&Lang::En).unwrap(), "\"en\"");
+    }
+
+    #[test]
+    fn cloud_speech_api_and_disclosure_translate_to_chinese() {
+        assert_eq!(z("Cloud speech API"), "云端语音 API");
+        assert_eq!(
+            z("Data goes to OpenAI and the speech server at api.siliconflow.cn"),
+            "数据发送给OpenAI和位于 api.siliconflow.cn 的语音服务器"
+        );
+        assert_eq!(
+            z("New since you last agreed: the speech server at api.siliconflow.cn."),
+            "自你上次同意后新增：位于 api.siliconflow.cn 的语音服务器。"
+        );
+        assert_eq!(z("Transcription failed (HTTP 401)."), "语音转写失败（HTTP 401）。");
+        assert!(
+            z("No key for OpenAI speech to text. Add it in Settings > Voice or Settings > Models, or pick a speech model on this PC in Settings > Voice. You can still type.")
+                .contains("设置 > 语音")
+        );
+    }
+
+    #[test]
+    fn private_mode_target_errors_translate_to_chinese() {
+        let refusal = crate::winlist::find_target(&[], "WindowsTerminal", &|_| None).unwrap_err();
+        assert!(z(&refusal).contains("Windows Terminal"));
+        assert!(z(&refusal).contains("隐私模式无法共享"));
+        assert_eq!(z("pid:N needs a number"), "pid:N 需要一个进程号数字");
+        assert_eq!(
+            z("no visible window of process 42; start it first"),
+            "未找到进程 42 的可见窗口；请先启动该应用。"
+        );
+        assert_eq!(
+            z("no visible window of an app named \"notepad\"; start it first"),
+            "未找到名为 \"notepad\" 的可见窗口；请先启动该应用。"
+        );
+        let hint = z(
+            "no visible window of an app named \"cmd\"; start it first. If it runs in Windows Terminal, Private mode cannot share it: Windows Terminal shows it inside a window whose tabs can hold other programs. Start it in a console window of its own (conhost.exe cmd) and try again",
+        );
+        assert!(hint.contains("conhost.exe cmd"), "{hint}");
+        assert!(hint.contains("隐私模式无法共享它"), "{hint}");
+    }
+}

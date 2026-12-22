@@ -59,14 +59,18 @@ $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".c
 $PreviousRustFlags = $env:RUSTFLAGS
 try {
   $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --bin freefall-app
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
-Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
-& $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\freefall-windows.exe")
-if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above)" }
+$Target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "clients\target" }
+foreach ($Binary in @("freefall-windows.exe", "freefall-app.exe")) {
+  $File = Join-Path $Stage "bin\$Binary"
+  Copy-Item -LiteralPath (Join-Path $Target "release\$Binary") -Destination $File
+  & $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports $File
+  if ($LASTEXITCODE -ne 0) { throw "$Binary needs a Visual C++ runtime DLL (see above)" }
+}
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -107,6 +111,10 @@ $PsfThumbprints = @(
 $MsSigners = @{
   "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded
   "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog
+  # The system catalog on Windows 11 builds signed under "Microsoft Windows
+  # Production PCA 2026" (chain to Microsoft Root Certificate Authority 2010);
+  # seen on 10.0.26300, where the embedded signature is still 2650247A... above.
+  "667BBA1E1F478221AA65DE4F75187A751B03A453" = "Microsoft Windows"  # Windows system catalog, PCA 2026
 }
 $MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")
 $PeFilter = { $_.Extension -in @(".exe", ".dll", ".pyd") }
@@ -233,7 +241,11 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
-# The launchers: freefall.cmd (the Start menu entry) starts the brain through
+# On-device speech (the local-stt extra, as in the macOS DMG): push to talk
+# transcribes here with whisper:small and friends, no hosted speech key.
+& $Python -I -B -c "import onnxruntime, onnx_asr, numpy; print('local speech ok')"
+if ($LASTEXITCODE -ne 0) { throw "the staged brain cannot import its on-device speech packages" }
+# The launchers: freefall.cmd (the console entry point) starts the brain through
 # freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
 # new program ships. Written with CRLF line ends: cmd can miss a `goto` label

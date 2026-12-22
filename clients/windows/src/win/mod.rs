@@ -3,6 +3,7 @@
 
 pub mod ax;
 pub mod capture;
+pub mod gui;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
@@ -10,10 +11,15 @@ pub mod probe;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RO_INIT_SINGLETHREADED, RoInitialize};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
+use crate::ui::permissions::{self, ConsentDenial, ConsentSnapshot};
 use crate::winlist;
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+};
+use windows::core::w;
 
 /// Once per process, on the thread that runs the session: per-monitor DPI
 /// awareness (every coordinate is a physical pixel) and a COM apartment.
@@ -22,12 +28,19 @@ pub fn init() -> Result<(), String> {
     unsafe {
         // Fails when already set (by a manifest): fine either way.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr.is_err() {
-            return Err(format!("COM: {}", windows::core::Error::from(hr)));
-        }
+        RoInitialize(RO_INIT_MULTITHREADED).map_err(|e| format!("WinRT/COM: {e}"))?;
     }
     Ok(())
+}
+
+/// The GUI thread owns native controls and the system clipboard. Each
+/// capture session uses a separate MTA worker initialized by `init`.
+pub fn init_sta() -> Result<(), String> {
+    // SAFETY: called on the GUI thread before creating windows.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        RoInitialize(RO_INIT_SINGLETHREADED).map_err(|e| format!("WinRT/COM STA: {e}"))
+    }
 }
 
 /// The app instance for `--private NAME`: the process of the topmost visible
@@ -52,4 +65,102 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
     })
+}
+
+fn read_reg_sz(root: HKEY, key: &str) -> Option<String> {
+    let key: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut buf = [0u16; 64];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: reads one REG_SZ value ("Value") into a stack buffer of `len` bytes.
+    unsafe {
+        RegGetValueW(
+            root,
+            windows::core::PCWSTR(key.as_ptr()),
+            w!("Value"),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut len),
+        )
+        .ok()
+        .ok()?;
+    }
+    let n = (len as usize / 2).min(buf.len());
+    let text = String::from_utf16_lossy(&buf[..n]);
+    Some(text.trim_end_matches('\0').to_string())
+}
+
+fn read_reg_dword(root: HKEY, key: &str, value_name: &str) -> Option<u32> {
+    let key: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
+    let val: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut data = 0u32;
+    let mut len = std::mem::size_of::<u32>() as u32;
+    // SAFETY: reads one REG_DWORD value into a local u32.
+    unsafe {
+        RegGetValueW(
+            root,
+            windows::core::PCWSTR(key.as_ptr()),
+            windows::core::PCWSTR(val.as_ptr()),
+            RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some(&mut data as *mut u32 as *mut _),
+            Some(&mut len),
+        )
+        .ok()
+        .ok()?;
+    }
+    Some(data)
+}
+
+/// Evaluate Windows Privacy & Group Policy status for a capability
+/// (`graphicsCaptureProgrammatic`, `microphone`, etc.) across `AppPrivacy`
+/// Group Policy (`HKLM` and `HKCU`), machine/user `ConsentStore`, `NonPackaged`,
+/// and the current executable's per-app `NonPackaged\<encoded-exe>` key.
+pub fn consent_status(capability: &str) -> Result<(), ConsentDenial> {
+    let base =
+        format!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{capability}");
+    let nonpackaged = format!("{base}\\NonPackaged");
+    let policy_name = permissions::app_privacy_policy_value_name(capability);
+    let group_policy_hklm = policy_name.and_then(|name| {
+        read_reg_dword(
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy",
+            name,
+        )
+    });
+    let group_policy_hkcu = policy_name.and_then(|name| {
+        read_reg_dword(
+            HKEY_CURRENT_USER,
+            r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy",
+            name,
+        )
+    });
+    let hklm = read_reg_sz(HKEY_LOCAL_MACHINE, &base);
+    let hklm_nonpackaged = read_reg_sz(HKEY_LOCAL_MACHINE, &nonpackaged);
+    let hkcu = read_reg_sz(HKEY_CURRENT_USER, &base);
+    let hkcu_nonpackaged = read_reg_sz(HKEY_CURRENT_USER, &nonpackaged);
+    let app_key = std::env::current_exe()
+        .ok()
+        .and_then(|p| permissions::encode_nonpackaged_exe_key(&p.to_string_lossy()))
+        .map(|encoded| format!("{nonpackaged}\\{encoded}"));
+    let hklm_app = app_key.as_deref().and_then(|k| read_reg_sz(HKEY_LOCAL_MACHINE, k));
+    let hkcu_app = app_key.as_deref().and_then(|k| read_reg_sz(HKEY_CURRENT_USER, k));
+    permissions::evaluate_consent(ConsentSnapshot {
+        group_policy_hklm,
+        group_policy_hkcu,
+        hklm: hklm.as_deref(),
+        hklm_nonpackaged: hklm_nonpackaged.as_deref(),
+        hklm_app: hklm_app.as_deref(),
+        hkcu: hkcu.as_deref(),
+        hkcu_nonpackaged: hkcu_nonpackaged.as_deref(),
+        hkcu_app: hkcu_app.as_deref(),
+    })
+}
+
+/// A Windows privacy switch under `AppPrivacy` Group Policy and
+/// `CapabilityAccessManager`'s `ConsentStore`: false wherever Windows explicitly
+/// denies this capability for Group Policy, this PC, this user, desktop
+/// (`NonPackaged`) apps, or this executable.
+pub fn consent_allows(capability: &str) -> bool {
+    consent_status(capability).is_ok()
 }

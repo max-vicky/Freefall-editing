@@ -1,0 +1,560 @@
+//! A display list: what a window shows, as plain data. The layouts
+//! ([`super::popover`], [`super::companion`]) build it on any OS and the
+//! tests read it; the Windows renderer (`win::gui::render`) draws it with
+//! Direct2D and DirectWrite.
+
+use super::theme::{BuddyState, Font, Palette, Rgba, ThemeMode};
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+    pub fn mid_y(&self) -> f32 {
+        self.y + self.h / 2.0
+    }
+    pub fn mid_x(&self) -> f32 {
+        self.x + self.w / 2.0
+    }
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+    pub fn inset(&self, dx: f32, dy: f32) -> Rect {
+        Rect::new(
+            self.x + dx,
+            self.y + dy,
+            (self.w - 2.0 * dx).max(0.0),
+            (self.h - 2.0 * dy).max(0.0),
+        )
+    }
+    pub fn offset(&self, dx: f32, dy: f32) -> Rect {
+        Rect::new(self.x + dx, self.y + dy, self.w, self.h)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Paint {
+    Solid(Rgba),
+    /// Top to bottom.
+    Vertical(Rgba, Rgba),
+    /// Top to bottom through four evenly spaced colours (the first-run sky).
+    Stops([Rgba; 4]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Leading,
+    Center,
+    Trailing,
+}
+
+/// Existing native Windows path equivalents of the system glyphs.
+/// No Apple font or symbol files are required or distributed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    Gear,
+    Mic,
+    Check,
+    Cross,
+    Warning,
+    /// A rounded square: stop.
+    Square,
+    Pause,
+    Exclaim,
+    Keyboard,
+    /// A right-pointing triangle.
+    Play,
+    ChevronLeft,
+    ChevronRight,
+    ChevronDown,
+    Cloud,
+    Waveform,
+    /// Up and down chevrons: a popup menu.
+    Updown,
+    /// A raised hand: asking first.
+    Hand,
+    /// A monitor: the screen.
+    Screen,
+    /// Speech bubbles: ChatGPT plan.
+    Chat,
+    /// API key icon.
+    Key,
+    /// 2x2 grid: Other providers.
+    Grid,
+    /// Company / building icon on Share chips.
+    Building,
+    /// Sparkles: Background mode.
+    Sparkle,
+    /// Speaker waves: spoken replies test.
+    Speaker,
+    /// Shield: Safety tab.
+    Shield,
+    /// Lock: Privacy tab.
+    Lock,
+    /// CPU chip: Models tab.
+    Cpu,
+    /// Download arrow: updates.
+    ArrowDown,
+    /// Dashed circle: ungranted permission badge.
+    DashedCircle,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    RoundRect {
+        rect: Rect,
+        radius: f32,
+        fill: Option<Paint>,
+        stroke: Option<(Rgba, f32)>,
+    },
+    Ellipse {
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        fill: Option<Rgba>,
+        stroke: Option<(Rgba, f32)>,
+    },
+    Line {
+        from: (f32, f32),
+        to: (f32, f32),
+        color: Rgba,
+        width: f32,
+    },
+    /// Single-line text is cut with an ellipsis; wrapped text breaks at words.
+    Text {
+        rect: Rect,
+        text: String,
+        font: Font,
+        color: Rgba,
+        align: Align,
+        wrap: bool,
+    },
+    Glyph {
+        glyph: Glyph,
+        cx: f32,
+        cy: f32,
+        size: f32,
+        color: Rgba,
+    },
+    /// The Drop, `size` wide with its box at (x, y): body gradient, white
+    /// rim, highlight and the state's inner glyph.
+    Drop {
+        x: f32,
+        y: f32,
+        size: f32,
+        state: BuddyState,
+        /// 0..1: the thinking shimmer's position.
+        shimmer: Option<f32>,
+    },
+    /// BuddyViews.swift BubbleShape, anchored at the body edge.
+    BubbleTail {
+        edge: f32,
+        cy: f32,
+        fill: Rgba,
+        stroke: Rgba,
+    },
+    /// Components.swift's static brand mark has neither gleam nor state glyph.
+    DropMark {
+        x: f32,
+        y: f32,
+        size: f32,
+    },
+    /// main.swift's monochrome status item and orange activity dot.
+    StatusIcon {
+        size: f32,
+        ink: Rgba,
+        running: bool,
+    },
+    /// A single group opacity for onboarding transitions, including the background.
+    Layer {
+        shift_x: f32,
+        opacity: f32,
+    },
+    EndLayer,
+    /// Clip what follows to a rectangle (Some) until the matching None.
+    Clip(Option<Rect>),
+    /// A soft shadow under a rounded rectangle.
+    Shadow {
+        rect: Rect,
+        radius: f32,
+        color: Rgba,
+        blur: f32,
+        dy: f32,
+    },
+}
+
+/// Where a click goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    Settings,
+    Retry,
+    Allow,
+    Mic,
+    Mode(freefall_client_core::protocol::Mode),
+    CopyAnswer,
+    DismissAnswer,
+    DismissNotice,
+    Stop,
+    History,
+    Quit,
+    /// The ask field (its native edit control sits on top).
+    Field,
+    // History window
+    Select(usize),
+    Replay,
+    CopyLog,
+    // Settings window
+    Tab(usize),
+    Toggle(Setting),
+    OpenData,
+    ClearHistory,
+    // The model offer in the popover
+    UseOffer,
+    OtherModels,
+    // Popover & Companion additions
+    InsertAnswer,
+    LiveToggle,
+    DownloadUpdate,
+    DismissUpdate,
+    ConfirmApprove,
+    ConfirmCancel,
+    ConfirmBody,
+    // Settings tabs & controls
+    PickProvider,
+    PickKeyAccount,
+    SaveKey,
+    ReplaceKey,
+    RunOnboarding,
+    /// Settings > General: the interface language popup.
+    PickLanguage,
+    /// Settings > General: theme mode segment (Light / Dark / Follow system).
+    ThemeMode(ThemeMode),
+    Speed(u8),
+    CursorSpeed(u8),
+    PointerTolerance(u8),
+    CountdownStep(i8),
+    /// Settings > Voice
+    PickMicrophone,
+    PickVoiceLanguage,
+    PickVoiceEngine,
+    PickVoiceName,
+    VoiceRate(u8),
+    TestVoice,
+    DownloadSpeechModel(usize),
+    UseSpeechModel(usize),
+    UseCloudSpeech,
+    CancelSpeechDownload,
+    RemoveSpeechModel(usize),
+    /// Settings > Shortcuts
+    RecordShortcut(u8),
+    ClearShortcut(u8),
+    RestoreTalkShortcut,
+    /// Settings > Privacy
+    CaptureScope(bool),
+    PickPrivateApp,
+    ClearMemory,
+    PickNoteApp,
+    AddAppNote,
+    RemoveAppNote(usize),
+    /// Settings > About / Updates
+    CheckUpdates,
+    CopyReport,
+    /// The first-run permissions page: open Windows Settings for row n.
+    OpenPermission(usize),
+    /// A text field's frame (its native edit control sits on top).
+    Input(FieldId),
+    // The first-run window
+    ModelCard(usize),
+    FirstLook,
+    ToggleManual,
+    CheckChatGpt,
+    Provider(usize),
+    UseDemo,
+    CheckKey,
+    SaveUnchecked,
+    VoiceLocal(bool),
+    VoiceEngine(bool),
+    Back,
+    Skip,
+    Primary,
+    ShowMe,
+    TryDryRun,
+}
+
+/// The text fields in Settings and the first-run window. Each is a native
+/// edit control placed on its frame in the scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FieldId {
+    BrainUrl,
+    Model,
+    Key,
+    AppNote,
+    HistorySearch,
+}
+
+/// Where a native text field goes, and what it starts with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Input {
+    pub id: FieldId,
+    /// The field's frame; the edit control sits inside it.
+    pub rect: Rect,
+    /// Shown as dots (an API key).
+    pub secret: bool,
+    pub mono: bool,
+    pub placeholder: String,
+    /// The text it holds when it is made, or when the app changed it.
+    pub value: String,
+}
+
+/// A switch in Settings or Onboarding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    Companion,
+    FollowPointer,
+    OpenAtSignIn,
+    StartBrain,
+    DriveConsent,
+    ConfirmRisky,
+    DrawingOn,
+    DrawingsVisible,
+    LetModelSeeFreefall,
+    Memory,
+    PrivateMode,
+    VoiceLocal,
+    VoiceOn,
+    UpdateDaily,
+}
+
+/// Text sizes, from DirectWrite on Windows and an estimate in tests.
+pub trait Measure {
+    /// Width of `text` on one line.
+    fn width(&self, text: &str, font: Font) -> f32;
+    /// Height of `text` wrapped to `width`.
+    fn height(&self, text: &str, font: Font, width: f32) -> f32;
+}
+
+/// For tests and headless layout: every character is 0.55 em wide and a
+/// line is 1.3 em high.
+pub struct Estimate;
+
+impl Measure for Estimate {
+    fn width(&self, text: &str, font: Font) -> f32 {
+        text.chars().count() as f32 * font.size * 0.55
+    }
+    fn height(&self, text: &str, font: Font, width: f32) -> f32 {
+        let per_line = (width / (font.size * 0.55)).floor().max(1.0) as usize;
+        let mut lines = 0;
+        for para in text.split('\n') {
+            lines += para.chars().count().div_ceil(per_line).max(1);
+        }
+        lines as f32 * font.size * 1.3
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Scene {
+    pub ops: Vec<Op>,
+    pub hits: Vec<(Rect, Hit)>,
+    pub width: f32,
+    pub height: f32,
+    /// Total scrollable content height when taller than `height`.
+    pub content_height: f32,
+    /// Where the native ask field goes, if there is one.
+    pub field: Option<Rect>,
+    /// The other native text fields (Settings, the first-run window).
+    pub inputs: Vec<Input>,
+}
+
+impl Scene {
+    pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
+    }
+
+    /// Every string drawn, in order (for tests and accessibility names).
+    pub fn texts(&self) -> Vec<&str> {
+        self.ops
+            .iter()
+            .filter_map(|o| match o {
+                Op::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn push(&mut self, op: Op) {
+        self.ops.push(op);
+    }
+
+    pub fn drop_mark(&mut self, x: f32, y: f32, size: f32) {
+        self.push(Op::DropMark { x, y, size });
+    }
+
+    /// Always drawn last. Keyboard focus is independent of pointer hover.
+    pub fn focus_ring(&mut self, hit: Hit, palette: &Palette) {
+        let Some(&(rect, _)) = self.hits.iter().rev().find(|(_, h)| *h == hit) else {
+            return;
+        };
+        // The light/dark outline behind the ring keeps it visible over selected controls.
+        let frame = rect.inset(-2.0, -2.0);
+        self.stroke(frame, 7.0, palette.surface, 3.5);
+        self.stroke(frame, 7.0, palette.sky, 2.0);
+    }
+
+    pub fn fill(&mut self, rect: Rect, radius: f32, color: Rgba) {
+        self.push(Op::RoundRect {
+            rect,
+            radius,
+            fill: Some(Paint::Solid(color)),
+            stroke: None,
+        });
+    }
+
+    pub fn stroke(&mut self, rect: Rect, radius: f32, color: Rgba, width: f32) {
+        self.push(Op::RoundRect {
+            rect,
+            radius,
+            fill: None,
+            stroke: Some((color, width)),
+        });
+    }
+
+    /// Circular arc drawn as smooth segments (angles in radians, 0 at +X, clockwise).
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc(&mut self, cx: f32, cy: f32, r: f32, start: f32, sweep: f32, color: Rgba, width: f32) {
+        let steps = ((sweep.abs() / (std::f32::consts::TAU / 36.0)).ceil() as usize).clamp(4, 48);
+        if sweep.abs() < 1e-4 {
+            return;
+        }
+        let mut prev = (cx + r * start.cos(), cy + r * start.sin());
+        for i in 1..=steps {
+            let a = start + sweep * (i as f32 / steps as f32);
+            let next = (cx + r * a.cos(), cy + r * a.sin());
+            self.push(Op::Line {
+                from: prev,
+                to: next,
+                color,
+                width,
+            });
+            prev = next;
+        }
+    }
+
+    pub fn circle(&mut self, cx: f32, cy: f32, r: f32, fill: Option<Rgba>, stroke: Option<(Rgba, f32)>) {
+        self.push(Op::Ellipse {
+            cx,
+            cy,
+            rx: r,
+            ry: r,
+            fill,
+            stroke,
+        });
+    }
+
+    pub fn text(&mut self, rect: Rect, text: impl Into<String>, font: Font, color: Rgba, align: Align) {
+        self.push(Op::Text {
+            rect,
+            text: text.into(),
+            font,
+            color,
+            align,
+            wrap: false,
+        });
+    }
+
+    pub fn wrapped(&mut self, rect: Rect, text: impl Into<String>, font: Font, color: Rgba) {
+        self.push(Op::Text {
+            rect,
+            text: text.into(),
+            font,
+            color,
+            align: Align::Leading,
+            wrap: true,
+        });
+    }
+
+    pub fn glyph(&mut self, glyph: Glyph, cx: f32, cy: f32, size: f32, color: Rgba) {
+        self.push(Op::Glyph {
+            glyph,
+            cx,
+            cy,
+            size,
+            color,
+        });
+    }
+
+    pub fn hline(&mut self, y: f32, x0: f32, x1: f32, color: Rgba) {
+        self.push(Op::Line {
+            from: (x0, y),
+            to: (x1, y),
+            color,
+            width: 1.0,
+        });
+    }
+
+    pub fn hit_area(&mut self, rect: Rect, hit: Hit) {
+        self.hits.push((rect, hit));
+    }
+}
+
+/// The Drop's outline in a 28-unit box: a circle (r 9, centre 16,16) with
+/// a tangent point at (3, 3), the hotspot. Points for the renderer's path:
+/// the tip, the tangent where the arc starts, the arc's centre and radius,
+/// and the tangent where it ends.
+pub struct DropOutline {
+    pub tip: (f32, f32),
+    pub arc_start: (f32, f32),
+    pub center: (f32, f32),
+    pub radius: f32,
+    pub arc_end: (f32, f32),
+}
+
+pub fn drop_outline(x: f32, y: f32, size: f32) -> DropOutline {
+    let k = size / 28.0;
+    let p = |px: f32, py: f32| (x + px * k, y + py * k);
+    DropOutline {
+        tip: p(3.0, 3.0),
+        arc_start: p(18.43, 7.34),
+        center: p(16.0, 16.0),
+        radius: 9.0 * k,
+        arc_end: p(7.34, 18.43),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_hit_area_wins() {
+        let mut s = Scene::default();
+        s.hit_area(Rect::new(0.0, 0.0, 100.0, 100.0), Hit::Field);
+        s.hit_area(Rect::new(10.0, 10.0, 10.0, 10.0), Hit::Mic);
+        assert_eq!(s.hit(15.0, 15.0), Some(Hit::Mic));
+        assert_eq!(s.hit(50.0, 50.0), Some(Hit::Field));
+        assert_eq!(s.hit(150.0, 50.0), None);
+    }
+
+    #[test]
+    fn the_drop_tangents_sit_on_its_circle() {
+        let d = drop_outline(0.0, 0.0, 28.0);
+        for (x, y) in [d.arc_start, d.arc_end] {
+            let r = ((x - d.center.0).powi(2) + (y - d.center.1).powi(2)).sqrt();
+            assert!((r - d.radius).abs() < 0.05, "{r}");
+        }
+        assert_eq!(d.tip, (3.0, 3.0));
+    }
+}

@@ -1,0 +1,569 @@
+//! What the app keeps between runs, in `%APPDATA%\Freefall`: settings
+//! (consent, mode, companion) and the task history. Plain JSON; a missing
+//! or unreadable file means defaults, never an error.
+
+use std::path::{Path, PathBuf};
+
+use freefall_client_core::protocol::Mode;
+use serde::{Deserialize, Serialize};
+
+use super::disclosure::Consent;
+use super::model::{HISTORY_LIMIT, Record};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureMode {
+    #[default]
+    Screen,
+    App,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VoiceEngine {
+    #[default]
+    System,
+    OpenAI,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CursorSpeed {
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+}
+
+impl CursorSpeed {
+    pub fn factor(self) -> f64 {
+        match self {
+            CursorSpeed::Slow => 0.65,
+            CursorSpeed::Normal => 1.0,
+            CursorSpeed::Fast => 1.6,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PointerTolerance {
+    Sensitive,
+    #[default]
+    Standard,
+    Assistive,
+}
+
+impl PointerTolerance {
+    pub fn title(self) -> &'static str {
+        match self {
+            PointerTolerance::Sensitive => "Sensitive",
+            PointerTolerance::Standard => "Standard",
+            PointerTolerance::Assistive => "Assistive",
+        }
+    }
+
+    pub fn note(self) -> &'static str {
+        match self {
+            PointerTolerance::Sensitive => "Small mouse nudges stop Drive at once.",
+            PointerTolerance::Standard => "Ignores accidental bump; deliberate movement stops Drive.",
+            PointerTolerance::Assistive => "Allows wider pointer drift before taking over.",
+        }
+    }
+
+    pub fn threshold_px(self) -> f64 {
+        match self {
+            PointerTolerance::Sensitive => 8.0,
+            PointerTolerance::Standard => 24.0,
+            PointerTolerance::Assistive => 64.0,
+        }
+    }
+
+    pub fn to_rule(self) -> freefall_client_core::safety::PointerRule {
+        match self {
+            PointerTolerance::Sensitive => freefall_client_core::safety::PointerRule::Sensitive,
+            PointerTolerance::Standard => freefall_client_core::safety::PointerRule::Standard,
+            PointerTolerance::Assistive => freefall_client_core::safety::PointerRule::Assistive,
+        }
+    }
+}
+
+/// A saved keyboard shortcut (Win32 VK + MOD_* bitmask, stored as portable fields).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutSpec {
+    /// Virtual-key code (e.g. `0x20` for Space).
+    pub vk: u16,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+}
+
+impl ShortcutSpec {
+    pub const DEFAULT_TALK: ShortcutSpec = ShortcutSpec {
+        vk: 0x20,
+        ctrl: true,
+        alt: false,
+        shift: false,
+        win: false,
+    };
+    pub const FALLBACK_TALK: ShortcutSpec = ShortcutSpec {
+        vk: 0x20,
+        ctrl: true,
+        alt: false,
+        shift: true,
+        win: false,
+    };
+    pub const DEFAULT_OPEN: ShortcutSpec = ShortcutSpec {
+        vk: 0x20,
+        ctrl: true,
+        alt: true,
+        shift: false,
+        win: false,
+    };
+
+    pub fn display(self) -> String {
+        let mut parts = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        if self.win {
+            parts.push("Win");
+        }
+        let key = vk_label(self.vk);
+        if parts.is_empty() {
+            key
+        } else {
+            format!("{}+{key}", parts.join("+"))
+        }
+    }
+
+    pub fn has_modifier(self) -> bool {
+        self.ctrl || self.alt || self.shift || self.win
+    }
+
+    pub fn is_function_key(self) -> bool {
+        (0x70..=0x87).contains(&self.vk)
+    }
+}
+
+pub fn vk_label(vk: u16) -> String {
+    match vk {
+        0x20 => "Space".into(),
+        0x0D => "Enter".into(),
+        0x09 => "Tab".into(),
+        0x08 => "Backspace".into(),
+        0x1B => "Esc".into(),
+        0x2E => "Delete".into(),
+        0x24 => "Home".into(),
+        0x23 => "End".into(),
+        0x21 => "PageUp".into(),
+        0x22 => "PageDown".into(),
+        0x25 => "Left".into(),
+        0x26 => "Up".into(),
+        0x27 => "Right".into(),
+        0x28 => "Down".into(),
+        0x70..=0x87 => format!("F{}", vk - 0x70 + 1),
+        0x30..=0x39 | 0x41..=0x5A => (vk as u8 as char).to_string(),
+        0xBA => ";".into(),
+        0xBB => "=".into(),
+        0xBC => ",".into(),
+        0xBD => "-".into(),
+        0xBE => ".".into(),
+        0xBF => "/".into(),
+        0xC0 => "`".into(),
+        0xDB => "[".into(),
+        0xDC => "\\".into(),
+        0xDD => "]".into(),
+        0xDE => "'".into(),
+        _ => format!("Key {vk}"),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// The plain flag an earlier version kept for its first-run card; read
+    /// once into `disclosure` and never written again.
+    #[serde(skip_serializing)]
+    pub consent: bool,
+    /// The companies named in the disclosure the user accepted.
+    pub disclosure: Consent,
+    /// The first-run window was finished.
+    pub onboarded: bool,
+    /// Where an unfinished first run left off (`onboarding::Step::key`).
+    pub onboarding_step: Option<String>,
+    /// The planner, as `brain::PROVIDERS` names it, and its model id.
+    pub provider: String,
+    pub model: String,
+    pub mode: Mode,
+    /// Drive mode uses your real mouse and keyboard; opt-in via Settings > Safety.
+    pub drive_consent: bool,
+    /// Ask before sending, deleting, paying or entering a password.
+    pub confirm_risky: bool,
+    /// Seconds a confirmation pill waits before auto-cancelling (1..=10).
+    pub countdown: u8,
+    /// How much pointer movement counts as user takeover in Drive / Dry-run.
+    pub pointer_tolerance: PointerTolerance,
+    /// Step settling speed: 0.0 (Careful), 0.5 (Normal), 1.0 (Fast).
+    pub speed: f32,
+    /// Show the Drop beside the pointer.
+    pub show_companion: bool,
+    /// The Drop follows the pointer when idle (else it stays where it is).
+    pub follow_pointer: bool,
+    /// Let Freefall draw annotations and answer cards on screen.
+    pub drawing_on: bool,
+    /// Include drawings in screenshots so the model can verify them (never in Private mode).
+    pub drawings_visible: bool,
+    /// Companion flight animation speed.
+    pub cursor_speed: CursorSpeed,
+    /// Include Freefall's popover and companion in screenshots.
+    pub let_model_see_freefall: bool,
+    /// Whole screen vs Private mode (one app only).
+    pub capture_mode: CaptureMode,
+    /// App executable/title picked for Private mode.
+    pub private_app: String,
+    /// PID and process creation FILETIME selected in the picker. A restarted
+    /// process must be selected again, even if the PID has been reused.
+    pub private_instance: Option<(u32, u64)>,
+    pub cloud_speech: bool,
+    /// Remember recent tasks and stated preferences locally.
+    pub memory_enabled: bool,
+    /// Speech-to-text stays on this PC (local Whisper server or on-device model).
+    pub voice_local: bool,
+    /// Spoken language ISO 639-1 code (empty = auto-detect).
+    pub voice_language: String,
+    /// On-device speech model id (`parakeet:v3`, etc.), empty = cloud.
+    pub speech_model: String,
+    /// Selected microphone name (None = system default).
+    pub microphone: Option<String>,
+    /// Speak replies out loud (opt-in, off by default).
+    pub voice_on: bool,
+    /// Spoken reply voice engine: on-device Windows SAPI or OpenAI cloud.
+    pub voice_engine: VoiceEngine,
+    /// Specific voice name (empty = default).
+    pub voice_name: String,
+    /// Spoken reply rate (0.0..=1.0, 0.5 = normal).
+    pub voice_rate: f32,
+    /// Live mode model spec (`gemini-live:gemini-live-1` default).
+    pub live_provider: String,
+    /// Opt-in daily signed release check.
+    pub update_daily: bool,
+    /// Start the brain when nothing answers at the brain URL.
+    pub start_brain: bool,
+    pub brain: String,
+    /// Custom global shortcuts (None = platform default).
+    pub talk_shortcut: Option<ShortcutSpec>,
+    pub open_shortcut: Option<ShortcutSpec>,
+    pub stop_shortcut: Option<ShortcutSpec>,
+    /// Interface language. The original app uses English.
+    pub language: super::i18n::Lang,
+    /// Interface theme mode: follow Windows, pure white (Light), or Dark.
+    pub theme: super::theme::ThemeMode,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            consent: false,
+            disclosure: Consent::default(),
+            onboarded: false,
+            onboarding_step: None,
+            provider: "Demo".into(),
+            model: "demo".into(),
+            mode: Mode::DryRun,
+            drive_consent: false,
+            confirm_risky: true,
+            countdown: 3,
+            pointer_tolerance: PointerTolerance::Standard,
+            speed: 0.5,
+            show_companion: true,
+            follow_pointer: true,
+            drawing_on: true,
+            drawings_visible: true,
+            cursor_speed: CursorSpeed::Normal,
+            let_model_see_freefall: false,
+            capture_mode: CaptureMode::Screen,
+            private_app: String::new(),
+            private_instance: None,
+            cloud_speech: false,
+            memory_enabled: true,
+            voice_local: false,
+            voice_language: String::new(),
+            speech_model: String::new(),
+            microphone: None,
+            voice_on: false,
+            voice_engine: VoiceEngine::System,
+            voice_name: String::new(),
+            voice_rate: 0.5,
+            live_provider: "gemini-live:gemini-live-1".into(),
+            update_daily: false,
+            start_brain: true,
+            brain: freefall_client_core::protocol::DEFAULT_BRAIN_URL.to_string(),
+            talk_shortcut: None,
+            open_shortcut: None,
+            stop_shortcut: None,
+            language: super::i18n::Lang::En,
+            theme: super::theme::ThemeMode::System,
+        }
+    }
+}
+
+impl Settings {
+    pub fn sanitized(mut self) -> Settings {
+        if self.mode == Mode::Drive && !self.drive_consent {
+            self.mode = Mode::DryRun;
+        }
+        self.countdown = self.countdown.clamp(1, 10);
+        if !self.speed.is_finite() {
+            self.speed = 0.5;
+        }
+        self.speed = self.speed.clamp(0.0, 1.0);
+        if !self.voice_rate.is_finite() {
+            self.voice_rate = 0.5;
+        }
+        self.voice_rate = self.voice_rate.clamp(0.0, 1.0);
+        if self.consent && self.disclosure.accepted.is_none() {
+            // That card named no company: it covers a setup that sends nothing.
+            self.disclosure = Consent::from_legacy(true, &[]);
+        }
+        self.consent = false;
+        // A provider this version does not offer (or a typo) falls back to the default.
+        let p = super::brain::provider(&self.provider);
+        if !p.name.eq_ignore_ascii_case(&self.provider) {
+            self.provider = Settings::default().provider;
+            self.model = Settings::default().model;
+        } else {
+            self.provider = p.name.to_string();
+        }
+        self
+    }
+
+    /// True if any on-device speech mode is enabled (local Whisper server or installed model).
+    pub fn permits_speech(&self, reported_local: bool) -> bool {
+        reported_local || (self.cloud_speech && !self.voice_stays_local())
+    }
+
+    pub fn voice_stays_local(&self) -> bool {
+        self.voice_local || !self.speech_model.trim().is_empty()
+    }
+
+    /// The `--stt` value for the brain, if local STT is selected.
+    pub fn stt_spec(&self) -> Option<&str> {
+        if !self.speech_model.trim().is_empty() {
+            Some(self.speech_model.trim())
+        } else if self.voice_local {
+            Some("whisper-local")
+        } else {
+            None
+        }
+    }
+
+    /// Cloud speech is only selected through an explicit user action.
+    /// Otherwise defer to the brain's pinned local configuration.
+    pub fn effective_stt(&self) -> Option<String> {
+        self.stt_spec()
+            .map(str::to_owned)
+            .or_else(|| self.cloud_speech.then(|| "openai:gpt-4o-mini-transcribe".into()))
+    }
+}
+
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn new(dir: impl Into<PathBuf>) -> Store {
+        Store { dir: dir.into() }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    pub fn settings(&self) -> Settings {
+        read(&self.path("settings.json"))
+            .map(Settings::sanitized)
+            .unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, s: &Settings) {
+        write(&self.dir, &self.path("settings.json"), s);
+    }
+
+    pub fn history(&self) -> Vec<Record> {
+        read(&self.path("history.json")).unwrap_or_default()
+    }
+
+    pub fn save_history(&self, h: &[Record]) {
+        write(&self.dir, &self.path("history.json"), &h[..h.len().min(HISTORY_LIMIT)]);
+    }
+}
+
+fn read<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(p).ok()?).ok()
+}
+
+/// Write to a PID-scoped temporary file, then rename with brief retry on Windows lock contention.
+fn write<T: Serialize + ?Sized>(dir: &Path, p: &Path, v: &T) {
+    let Ok(bytes) = serde_json::to_vec_pretty(v) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(dir);
+    let tmp = p.with_extension(format!("json.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    for attempt in 0..3 {
+        if std::fs::rename(&tmp, p).is_ok() {
+            return;
+        }
+        if attempt == 2 {
+            // Keep the last valid settings if another process holds them.
+            let _ = std::fs::remove_file(&tmp);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_and_history_round_trip() {
+        let dir = std::env::temp_dir().join(format!("freefall-store-{}", std::process::id()));
+        let store = Store::new(&dir);
+        assert_eq!(store.settings(), Settings::default());
+        let mut s = Settings {
+            mode: Mode::Guide,
+            provider: "Anthropic".into(),
+            model: "claude-haiku-5-5".into(),
+            onboarded: true,
+            ..Settings::default()
+        };
+        s.disclosure.accept(&["Anthropic".to_string()]);
+        store.save_settings(&s);
+        assert_eq!(store.settings(), s);
+        let r = Record {
+            title: "x".into(),
+            full_prompt: None,
+            started: 1,
+            duration: 2.0,
+            landed: true,
+            steps: vec![],
+            step_seconds: vec![],
+            step_clocks: vec![],
+            step_status: vec![],
+            step_waited: vec![],
+            lines: vec![],
+            mode: "Dry-run".into(),
+        };
+        store.save_history(std::slice::from_ref(&r));
+        assert_eq!(store.history(), vec![r]);
+        store.save_settings(&Settings {
+            mode: Mode::Drive,
+            drive_consent: false,
+            ..Settings::default()
+        });
+        assert_eq!(
+            store.settings().mode,
+            Mode::DryRun,
+            "drive without consent must not act"
+        );
+        store.save_settings(&Settings {
+            mode: Mode::Drive,
+            drive_consent: true,
+            ..Settings::default()
+        });
+        assert_eq!(store.settings().mode, Mode::Drive, "drive with consent is preserved");
+        // An earlier version's plain consent flag, and an unknown provider.
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"consent": true, "provider": "UnknownVendor"}"#,
+        )
+        .unwrap();
+        let old = store.settings();
+        assert!(old.disclosure.covers(&[]) && !old.disclosure.covers(&["OpenAI".to_string()]));
+        assert_eq!(old.provider, "Demo");
+        store.save_settings(&old);
+        assert!(
+            !std::fs::read_to_string(dir.join("settings.json"))
+                .unwrap()
+                .contains("\"consent\"")
+        );
+        // Non-finite floats sanitize safely back to 0.5.
+        let bad = Settings {
+            speed: f32::NAN,
+            voice_rate: f32::INFINITY,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert!((bad.speed - 0.5).abs() < 1e-6);
+        assert!((bad.voice_rate - 0.5).abs() < 1e-6);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn no_unrequested_cloud_transcription() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.effective_stt(), None);
+        settings.cloud_speech = true;
+        assert_eq!(
+            settings.effective_stt().as_deref(),
+            Some("openai:gpt-4o-mini-transcribe")
+        );
+        settings.voice_local = true;
+        assert_eq!(settings.effective_stt().as_deref(), Some("whisper-local"));
+        settings.speech_model = "parakeet:v3".to_owned();
+        assert_eq!(settings.effective_stt().as_deref(), Some("parakeet:v3"));
+    }
+
+    #[test]
+    fn theme_mode_defaults_to_system_and_round_trips() {
+        use super::super::theme::ThemeMode;
+        let legacy: Settings = serde_json::from_str(r#"{"provider":"OpenAI"}"#).unwrap();
+        assert_eq!(legacy.theme, ThemeMode::System);
+
+        for mode in ThemeMode::ALL {
+            let s = Settings {
+                theme: mode,
+                ..Settings::default()
+            };
+            let json = serde_json::to_string(&s).unwrap();
+            let back: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.theme, mode);
+        }
+
+        // Case-insensitive and unknown/null values stay resilient without resetting other settings.
+        let mixed: Settings = serde_json::from_str(r#"{"provider":"Anthropic","theme":"DARK"}"#).unwrap();
+        assert_eq!(mixed.provider, "Anthropic");
+        assert_eq!(mixed.theme, ThemeMode::Dark);
+        let unknown: Settings = serde_json::from_str(r#"{"provider":"Anthropic","theme":"future-theme"}"#).unwrap();
+        assert_eq!(unknown.provider, "Anthropic");
+        assert_eq!(unknown.theme, ThemeMode::System);
+        let null_val: Settings = serde_json::from_str(r#"{"provider":"Anthropic","theme":null}"#).unwrap();
+        assert_eq!(null_val.provider, "Anthropic");
+        assert_eq!(null_val.theme, ThemeMode::System);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hosted_speech_requires_explicit_opt_in_even_for_a_hosted_planner() {
+    let mut s = Settings::default();
+    assert!(s.permits_speech(true));
+    assert!(!s.permits_speech(false));
+    s.cloud_speech = true;
+    assert!(s.permits_speech(false));
+    s.voice_local = true;
+    assert!(!s.permits_speech(false));
+}

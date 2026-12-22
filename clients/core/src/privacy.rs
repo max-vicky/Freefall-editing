@@ -61,6 +61,8 @@ pub struct CapturePlan {
     pub region: [f64; 4],
     /// Private mode: everything outside these rects (global points) is blacked out.
     pub keep: Option<Vec<[f64; 4]>>,
+    /// Password fields in global points to black out before encoding.
+    pub mask: Vec<[f64; 4]>,
     /// Private mode: number of the target's windows in the frame.
     pub windows: Option<u32>,
 }
@@ -84,7 +86,7 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 /// Windows lists windows topmost first. For the first visible window of
 /// this app instance, pick the display showing the largest part of it.
 /// On equal areas keep the earlier display (primary first).
-pub(crate) fn private_display(binding: TargetBinding, displays: &[DisplayInfo], windows: &[WindowInfo]) -> Option<u32> {
+pub fn private_display(binding: TargetBinding, displays: &[DisplayInfo], windows: &[WindowInfo]) -> Option<u32> {
     for window in windows.iter().filter(|w| w.owner == binding && w.on_screen) {
         let mut best = None;
         let mut area = 0.0;
@@ -115,6 +117,7 @@ pub fn plan_capture(
             return Ok(CapturePlan {
                 region: display_bounds,
                 keep: None,
+                mask: Vec::new(),
                 windows: None,
             });
         }
@@ -142,6 +145,7 @@ pub fn plan_capture(
         region,
         windows: Some(mine.len() as u32),
         keep: Some(mine),
+        mask: Vec::new(),
     })
 }
 
@@ -374,6 +378,7 @@ mod tests {
             CapturePlan {
                 region: [0.0, 0.0, 1920.0, 1080.0],
                 keep: None,
+                mask: Vec::new(),
                 windows: None
             }
         );

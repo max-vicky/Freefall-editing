@@ -15,11 +15,7 @@
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! The desktop feature adds the brain's drawing grammar to overlay sessions.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -86,6 +82,17 @@ pub enum Line {
     Open {
         target: String,
     },
+    #[cfg(feature = "desktop")]
+    Copy {
+        x: i64,
+        y: i64,
+        w: i64,
+        h: i64,
+    },
+    #[cfg(feature = "desktop")]
+    Draw(Box<crate::draw::DrawSpec>),
+    #[cfg(feature = "desktop")]
+    ClearInk,
     /// say, done, note, task, inspect, point: nothing is posted.
     NoInput {
         verb: String,
@@ -114,6 +121,10 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
+        #[cfg(feature = "desktop")]
+        if matches!(self, Line::Draw(_) | Line::ClearInk) {
+            return false;
+        }
         !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
     }
 }
@@ -240,6 +251,10 @@ fn canonical(verb: &str) -> &str {
 }
 
 pub fn parse(line: &str) -> Result<Line, String> {
+    parse_for_frame(line, None)
+}
+
+pub(crate) fn parse_for_frame(line: &str, _size: Option<[u32; 2]>) -> Result<Line, String> {
     let line = line.trim();
     let end = line
         .find(|c: char| !(c.is_ascii_alphabetic() || c == '_'))
@@ -334,6 +349,38 @@ pub fn parse(line: &str) -> Result<Line, String> {
                 return Err("open needs an app or folder name".into());
             }
             Line::Open { target }
+        }
+        #[cfg(feature = "desktop")]
+        "copy" => {
+            let (x, y, w, h) = (
+                int(toks.next())?,
+                int(toks.next())?,
+                int(toks.next())?,
+                int(toks.next())?,
+            );
+            if x < 0 || y < 0 || w < 8 || h < 8 || toks.next().is_some() {
+                return Err("copy needs non-negative X Y and W H of at least 8".into());
+            }
+            Line::Copy { x, y, w, h }
+        }
+        #[cfg(feature = "desktop")]
+        "clear" if rest.is_empty() => Line::ClearInk,
+        #[cfg(feature = "desktop")]
+        v if v == "draw" || freefall_lines::draw::is_draw_verb(&freefall_lines::draw::alias(v)) => {
+            let (v, args) = if v == "draw" {
+                rest.split_once(char::is_whitespace).unwrap_or((rest, ""))
+            } else {
+                (v, rest)
+            };
+            if v == "clear" && args.trim().is_empty() {
+                Line::ClearInk
+            } else {
+                Line::Draw(Box::new(crate::draw::parse_for_frame(
+                    &v.to_ascii_lowercase(),
+                    args.trim(),
+                    _size,
+                )?))
+            }
         }
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
         "" => return Err("empty line".into()),
