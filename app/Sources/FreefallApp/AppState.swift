@@ -737,9 +737,21 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     var mimicActive = false
+
+    /// Something is under way in this session: a task, a confirmation on
+    /// screen, a request waiting for the brain, a command batch or a held key.
+    /// `current` alone is not the test: a task left "active" in history.json by
+    /// an earlier session that quit never ends, and would refuse MIMIC for good.
+    var taskUnderWay: Bool {
+        let activeTask = status == .connected && brainSession != nil
+            && TaskBook.activeIndex(session: brainSession, in: tasks) != nil
+        return activeTask || menuBarActivity.isActive || overlay.model.confirm != nil
+            || !pendingText.isEmpty || session?.inputUnfinished == true
+    }
+
     func pauseForMimic() -> Bool {
-        guard !mimicActive, current == nil, !listening, !live, !firstLook,
-              pendingText.isEmpty, demo != .running else { return false }
+        guard !mimicActive, !taskUnderWay, !listening, !live, !firstLook,
+              demo != .running else { return false }
         mimicActive = true
         connectionAttempt = UUID()
         reconnectWork?.cancel()
