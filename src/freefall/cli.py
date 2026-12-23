@@ -668,7 +668,7 @@ LOCAL_STT_START = (
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for speech-to-text. Sends no audio."""
     from .audio import local_speech
-    from .audio.stt import LOCAL_VENDOR, language_name, probe_local
+    from .audio.stt import LOCAL_VENDOR, language_name, make_stt, probe_local
 
     vendor, _ = split_spec(cfg.stt)
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
@@ -681,6 +681,14 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
             "or Settings > Voice, or set stt to choose a hosted one)",
             None,
         )
+    if vendor == "gigaam":
+        # The two recognizers check their dependencies and files on construction.
+        # Inference loads the weights later.
+        try:
+            make_stt(cfg.stt, cfg)
+        except (RuntimeError, ValueError) as exc:
+            return f"{cfg.stt}, audio stays on this device: not ready{lang}", str(exc)
+        return f"{cfg.stt}, audio stays on this device: setup found{lang}", None
     if local_speech.is_local(cfg.stt):
         # Built-in on-device model: check the runtime and the weights, nothing is sent.
         issue = local_speech.problem(cfg.stt)

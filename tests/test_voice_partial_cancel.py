@@ -96,3 +96,71 @@ def test_each_new_utterance_can_still_start_early():
         assert [e.kind for e in events if e.kind != "partial"] == ["intent", "final"] * 2
 
     asyncio.run(asyncio.wait_for(run(), 2))
+
+
+def test_early_intent_callback_failure_does_not_stop_the_utterance():
+    async def run():
+        received = []
+
+        async def intents(_text):
+            raise RuntimeError("intent callback failed")
+
+        async def finals(text):
+            received.append(text)
+
+        async def chunks():
+            yield SPEECH, RATE
+            yield SPEECH, RATE
+            await asyncio.sleep(0)
+            yield SILENCE, RATE
+
+        pipe = VoicePipeline(
+            FakeSTT("scroll"),
+            None,
+            partial_every_s=0,
+            min_words_for_intent=1,
+            on_intent=intents,
+            on_final=finals,
+        )
+        events = await asyncio.wait_for(pipe.run(chunks()), 2)
+        assert [e.kind for e in events if e.kind != "partial"] == ["intent", "final"]
+        assert received == ["scroll"]
+
+    asyncio.run(run())
+
+
+def test_cancelled_run_cancels_a_pending_intent_callback():
+    async def run():
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def intents(_text):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        async def chunks():
+            yield SPEECH, RATE
+            yield SPEECH, RATE
+            await entered.wait()
+            yield SILENCE, RATE
+
+        pipe = VoicePipeline(
+            FakeSTT("scroll"),
+            None,
+            partial_every_s=0,
+            min_words_for_intent=1,
+            on_intent=intents,
+        )
+        task = asyncio.create_task(pipe.run(chunks()))
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        assert cancelled.is_set()
+
+    asyncio.run(run())
