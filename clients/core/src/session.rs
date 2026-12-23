@@ -133,6 +133,12 @@ fn leaves_field_then_types(line: &Line) -> bool {
     }
 }
 
+/// Consecutive capture failures before the run ends: a failed grab is
+/// logged and retried on the next tick (a window that moved or closed between
+/// the window list and the read), but one that never comes back ends the run
+/// with its reason. About half a minute at the one-a-second capture cadence.
+pub const MAX_CAPTURE_FAILURES: u32 = 30;
+
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -180,6 +186,8 @@ pub struct Client<T: Transport> {
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
+    /// Consecutive capture failures (`grab` errors), reset by a good frame.
+    capture_failures: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
     queue: VecDeque<WireCommand>,
@@ -223,6 +231,7 @@ impl<T: Transport> Client<T> {
             tables: VecDeque::new(),
             last_table: None,
             table_serial: 0,
+            capture_failures: 0,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
@@ -372,7 +381,21 @@ impl<T: Transport> Client<T> {
         // Commands run in this same loop, so every input acknowledged so far
         // was posted before this instant and none during the grab.
         let captured = self.now();
-        let frame = self.b.capture.grab(display, &plan)?;
+        // A grab can fail for a moment (a window moved or closed between the
+        // window list and the read). No frame this tick; the next one retries.
+        // Many failures in a row mean capture is broken: stop with the reason.
+        let frame = match self.b.capture.grab(display, &plan) {
+            Ok(frame) => frame,
+            Err(why) => {
+                self.capture_failures += 1;
+                self.log.push(format!("no frame: {why}"));
+                if self.capture_failures >= MAX_CAPTURE_FAILURES {
+                    return Err(format!("capture failed {MAX_CAPTURE_FAILURES} times in a row: {why}"));
+                }
+                return Ok(false);
+            }
+        };
+        self.capture_failures = 0;
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));

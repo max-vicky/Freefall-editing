@@ -29,6 +29,9 @@ pub struct FakeCapture {
     pub opens_during_grab: Rc<RefCell<Vec<[f64; 4]>>>,
     /// What each grab blacked out (`CapturePlan::hidden_after_grab`).
     pub hidden: Rc<RefCell<Vec<Vec<[f64; 4]>>>>,
+    /// How many of the next grabs fail, like a window that closed between
+    /// the window list and the read.
+    pub fail_grabs: Rc<RefCell<u32>>,
 }
 
 impl FakeCapture {
@@ -48,6 +51,7 @@ impl FakeCapture {
             plans: Rc::default(),
             opens_during_grab: Rc::default(),
             hidden: Rc::default(),
+            fail_grabs: Rc::new(RefCell::new(0)),
         }
     }
 }
@@ -78,6 +82,11 @@ impl Capture for FakeCapture {
     }
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         *self.grabs.borrow_mut() += 1;
+        let mut fail = self.fail_grabs.borrow_mut();
+        if *fail > 0 {
+            *fail -= 1;
+            return Err("capture: window gone (fake)".into());
+        }
         self.plans.borrow_mut().push(plan.clone());
         let opened: Vec<[f64; 4]> = self.opens_during_grab.borrow_mut().drain(..).collect();
         self.password_managers.borrow_mut().extend(opened);
@@ -203,6 +212,7 @@ impl ProcessProbe for FakeProbe {
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
+    pub fail_grabs: Rc<RefCell<u32>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
@@ -236,6 +246,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let input = FakeInput::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
+        fail_grabs: capture.fail_grabs.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
