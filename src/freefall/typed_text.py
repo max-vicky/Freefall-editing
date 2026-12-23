@@ -24,10 +24,12 @@ process's memory only, the newest `MAX_VALUES`, and are never written.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 import threading
 from collections import OrderedDict
+from collections.abc import Iterable
 from typing import Any, TextIO
 
 MAX_VALUES = 512
@@ -42,12 +44,13 @@ KINDS = ("text", "payment", "credential", "password", "card number")  # weakest 
 _lock = threading.Lock()
 _values: OrderedDict[str, str] = OrderedDict()
 _pattern: re.Pattern[str] | None = None
+_form_meta: dict[str, tuple[int, str]] = {}
 
 _QUOTES = {'"': '"', "'": "'", "“": "”", "”": "”", "‘": "’", "’": "’", "`": "`"}
-# type / write, an optional element id, a space or a colon, then a quote: the
-# rest of the line is the value (to its closing quote when there is one). The
-# space or colon keeps a JSON key ("type": "object") out.
-_TYPE_LINE = re.compile(r"""\b(type|write)(\s*#\s*\d+)?(?:\s+|\s*:\s*)(["'“”‘’`])([^\r\n]*)""", re.I)
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "'": "'", "\\": "\\"}
+# type / write, an optional element id, a space or a colon, then a quote.
+# The space or colon keeps a JSON key ("type": "object") out.
+_TYPE_START = re.compile(r"""\b(type|write)(\s*#\s*\d+)?(?:\s+|\s*:\s*)(["'“”‘’`])""", re.I)
 # The unquoted forms the parser also takes (`type hunter2`, `type: hunter2`,
 # `type #3 hunter2`), lowercase like a command, where a command line stands:
 # at the start of a line (after bullets), after ": " (a summary, an error) or
@@ -56,6 +59,9 @@ _TYPE_BARE = re.compile(
     r"""(?:^|(?<=: )|(?<=  ))([\s>*`-]*)(type|write)(\s*#\s*\d+)?(?:\s*:\s*|\s+)(?![\[#"'“”‘’`])([^\r\n]+)""", re.M
 )
 _PLACEHOLDER = re.compile(r"\[typed \d+ chars?: [a-z ]+\]")
+_LINE_SPLIT = re.compile(r"[^\r\n]+(?:\r\n|\n|\r)?|(?:\r\n|\n|\r)")
+_SUFFIX_DELIMS = frozenset("),;]}':")
+_AFTER_SPACE_DELIMS = frozenset("(,;)]}:")
 
 
 def kind_of(value: str, hint: str = "text") -> str:
@@ -91,7 +97,7 @@ def _known_kind(value: str) -> str:
 def remember(value: Any, kind: str = "text") -> None:
     """Scrub `value` from everything written from now on. A stronger kind
     (a password) replaces a weaker one (text) for the same value."""
-    global _pattern
+    global _pattern, _form_meta
     if not isinstance(value, str) or not value:
         return
     kind = kind if kind in KINDS else "text"
@@ -103,36 +109,173 @@ def remember(value: Any, kind: str = "text") -> None:
         while len(_values) > MAX_VALUES:
             _values.popitem(last=False)
         _pattern = None
+        _form_meta = {}
 
 
 def forget_all() -> None:
     """Drop every remembered value (tests)."""
-    global _pattern
+    global _pattern, _form_meta
     with _lock:
         _values.clear()
         _pattern = None
+        _form_meta = {}
 
 
-def _value_pattern() -> re.Pattern[str] | None:
-    global _pattern
+def _escaped_forms(value: str) -> tuple[str, ...]:
+    """JSON/command-escaped forms of `value` when they differ from `value`."""
+    if value.isascii() and value.isprintable() and "\\" not in value and '"' not in value:
+        return ()
+    forms: list[str] = []
+    for ensure_ascii in (False, True):
+        esc = json.dumps(value, ensure_ascii=ensure_ascii)[1:-1]
+        if esc != value and esc not in forms:
+            forms.append(esc)
+    return tuple(forms)
+
+
+def _unescape_quoted(body: str, quote: str) -> str:
+    """Unescape the escapes `commands._unquote` reads so lengths and remembered
+    kinds match the typed value."""
+    if quote == "`" or "\\" not in body:
+        return body
+    out: list[str] = []
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i]
+        if ch == "\\" and i + 1 < n and body[i + 1] in _ESCAPES:
+            out.append(_ESCAPES[body[i + 1]])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _value_pattern() -> tuple[re.Pattern[str], dict[str, tuple[int, str]]]:
+    global _pattern, _form_meta
     with _lock:
         if _pattern is None:
+            meta: dict[str, tuple[int, str]] = {}
+            word_only: dict[str, bool] = {}
+            for v, hint in _values.items():
+                if len(v) < MIN_VALUE_CHARS:
+                    continue
+                entry = (len(v), kind_of(v, hint))
+                short = len(v) < WORD_ONLY_BELOW
+                meta[v] = entry
+                word_only[v] = short
+                for esc in _escaped_forms(v):
+                    if esc not in meta:
+                        meta[esc] = entry
+                        word_only[esc] = short
             parts = []
             # Longest first, so a value that holds a shorter one is replaced whole.
-            for v in sorted((v for v in _values if len(v) >= MIN_VALUE_CHARS), key=len, reverse=True):
-                e = re.escape(v)
-                parts.append(rf"(?<!\w){e}(?!\w)" if len(v) < WORD_ONLY_BELOW else e)
+            for form in sorted(meta, key=len, reverse=True):
+                e = re.escape(form)
+                parts.append(rf"(?<!\w){e}(?!\w)" if word_only[form] else e)
             _pattern = re.compile("|".join(parts)) if parts else re.compile(r"(?!)")
-        return _pattern
+            _form_meta = meta
+        return _pattern, _form_meta
 
 
-def _line(m: re.Match[str]) -> str:
-    verb, el, quote, body = m.group(1), m.group(2) or "", m.group(3), m.group(4)
-    end = body.rfind(_QUOTES.get(quote, quote))
-    value, tail = (body[:end], body[end + 1 :]) if end >= 0 else (body, "")
-    if _PLACEHOLDER.fullmatch(value.strip()):
-        return m.group(0)
-    return f"{verb}{el} {placeholder(value)}{tail}"
+def _unescaped_quotes(line: str, start: int, end: int, close: str, escapes: bool) -> list[int]:
+    qs: list[int] = []
+    j = start
+    while j < end:
+        if escapes and line[j] == "\\" and j + 1 < end:
+            j += 2
+            continue
+        if line[j] == close:
+            qs.append(j)
+        j += 1
+    return qs
+
+
+def _is_word_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def _is_suffix_boundary(line: str, pos: int, limit: int) -> bool:
+    if pos >= limit:
+        return True
+    ch = line[pos]
+    if ch in _SUFFIX_DELIMS:
+        return True
+    if ch.isspace():
+        k = pos
+        while k < limit and line[k].isspace():
+            k += 1
+        return k >= limit or line[k] in _AFTER_SPACE_DELIMS
+    return False
+
+
+def _scrub_quoted_line(line: str) -> str:
+    body = line.rstrip("\r\n")
+    ending = line[len(body) :]
+    end_idx = len(body)
+    out: list[str] = []
+    pos = 0
+    next_match = _TYPE_START.search(body, pos)
+    while next_match is not None:
+        m = next_match
+        out.append(body[pos : m.start()])
+        verb, el, quote = m.group(1), m.group(2) or "", m.group(3)
+        close = _QUOTES.get(quote, quote)
+        escapes = quote != "`"
+        start = m.end()
+        # First unescaped closing quote on this line (skipping backslash escapes).
+        q0: int | None = None
+        j = start
+        while j < end_idx:
+            if escapes and body[j] == "\\" and j + 1 < end_idx:
+                j += 2
+                continue
+            if body[j] == close:
+                q0 = j
+                break
+            j += 1
+        if q0 is None:
+            raw_val = body[start:end_idx]
+            tail_start = end_idx
+            next_match = None
+        else:
+            later = _TYPE_START.search(body, q0 + 1)
+            limit = later.start() if later is not None else end_idx
+            rest_qs = _unescaped_quotes(body, q0 + 1, limit, close, escapes)
+            at_boundary = q0 + 1 >= limit or not _is_word_char(body[q0 + 1])
+            if not rest_qs:
+                if at_boundary:
+                    raw_val, tail_start = body[start:q0], q0 + 1
+                else:
+                    # Mid-word unescaped quote with no closing quote after it
+                    # (e.g. `type "Tr0ub4"dor`): fail closed so nothing leaks.
+                    raw_val, tail_start = body[start:limit], limit
+            elif (
+                len(rest_qs) % 2 == 0
+                and at_boundary
+                and (later is not None or _is_suffix_boundary(body, q0 + 1, limit))
+            ):
+                # Paired quotes in a suffix such as `(field "Password")` or before a
+                # later `type` on the same line: stop at the first closing quote.
+                raw_val, tail_start = body[start:q0], q0 + 1
+            else:
+                # Odd unescaped quotes (e.g. `type "Tr0ub4"dor"`): fail closed to
+                # the last quote before any later command so nothing leaks.
+                close_pos = rest_qs[-1]
+                raw_val, tail_start = body[start:close_pos], close_pos + 1
+            next_match = (
+                later if later is not None and later.start() >= tail_start else _TYPE_START.search(body, tail_start)
+            )
+        unescaped = _unescape_quoted(raw_val, quote)
+        if _PLACEHOLDER.fullmatch(unescaped.strip()):
+            out.append(body[m.start() : tail_start])
+        else:
+            out.append(f"{verb}{el} {placeholder(unescaped)}")
+        pos = tail_start
+    out.append(body[pos:])
+    out.append(ending)
+    return "".join(out)
 
 
 def scrub(text: Any) -> Any:
@@ -140,11 +283,20 @@ def scrub(text: Any) -> Any:
     that is not a string comes back as it is."""
     if not isinstance(text, str) or not text:
         return text
-    out = _TYPE_LINE.sub(_line, text)
+    out = "".join(_scrub_quoted_line(m.group(0)) for m in _LINE_SPLIT.finditer(text))
     out = _TYPE_BARE.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3) or ''} {placeholder(m.group(4))}", out)
-    pattern = _value_pattern()
-    if pattern is not None and pattern.pattern != "(?!)":
-        out = pattern.sub(lambda m: placeholder(m.group(0)), out)
+    pattern, form_meta = _value_pattern()
+    if pattern.pattern != "(?!)":
+
+        def _replace(m: re.Match[str]) -> str:
+            matched = m.group(0)
+            info = form_meta.get(matched)
+            if info is not None:
+                n, kind = info
+                return f"[typed {n} char{'' if n == 1 else 's'}: {kind}]"
+            return placeholder(matched)
+
+        out = pattern.sub(_replace, out)
     return out
 
 
@@ -157,6 +309,10 @@ class ScrubbedStream:
     def write(self, s: str) -> int:
         self._inner.write(scrub(s))
         return len(s)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        for line in lines:
+            self.write(line)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)

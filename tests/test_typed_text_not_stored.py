@@ -165,7 +165,68 @@ def test_scrubbed_console_passes_text_on_without_values():
     inner = io.StringIO()
     out = typed_text.ScrubbedStream(inner)
     out.write(f'cmd 1.1  type "{PLAIN}"\n')
-    assert inner.getvalue() == "cmd 1.1  type [typed 24 chars: text]\n" and out.getvalue() == inner.getvalue()
+    out.writelines([f'cmd 1.2  type "{PASSWORD}"\n', "done\n"])
+    assert inner.getvalue() == "cmd 1.1  type [typed 24 chars: text]\ncmd 1.2  type [typed 17 chars: text]\ndone\n"
+    assert out.getvalue() == inner.getvalue()
+
+
+def test_multiple_type_lines_and_quoted_confirm_summaries_never_leak():
+    s = typed_text.scrub
+    typed_text.remember(PASSWORD, "password")
+    # A second type/write on the same line (different quotes, same quotes, or unterminated) never leaks.
+    assert (
+        s(f"expected type 'str': type \"{PASSWORD}\"")
+        == "expected type [typed 3 chars: text]: type [typed 17 chars: password]"
+    )
+    assert s("write \"hi\" then type 'hunter2'") == "write [typed 2 chars: text] then type [typed 7 chars: text]"
+    assert (
+        s(f'type "user" (ok); type "{PASSWORD}" (ok)')
+        == "type [typed 4 chars: text] (ok); type [typed 17 chars: password] (ok)"
+    )
+    assert s('type "a"; type "hunter2') == "type [typed 1 char: text]; type [typed 7 chars: text]"
+    assert (
+        s('type "a" (field "X"); type "hunter2')
+        == 'type [typed 1 char: text] (field "X"); type [typed 7 chars: text]'
+    )
+    # Real WireGate confirmation summaries quote the target field name: keep the reason, exact length and kind.
+    assert (
+        s(f'type #2 "{CARD}" (always asks: payment: field "Card number")')
+        == 'type #2 [typed 19 chars: card number] (always asks: payment: field "Card number")'
+    )
+    assert (
+        s(f'type "{PASSWORD}" (always asks: credentials: field "Password")')
+        == 'type [typed 17 chars: password] (always asks: credentials: field "Password")'
+    )
+    # Unescaped inner quotes fail closed: nothing after an inner quote leaks.
+    for raw in ('type "Tr0ub4"dor"', 'type "foo" bar"', 'type "foo" "bar"', 'type "Tr0ub4"dor'):
+        out = s(raw)
+        assert "dor" not in out and "bar" not in out and "foo" not in out, (raw, out)
+    # Nested `type` text inside a quoted value stays one scrubbed value.
+    assert s("""type "please type 'hi'" """) == "type [typed 16 chars: text] "
+
+
+def test_escaped_and_multiline_typed_values_keep_kind_and_never_leak():
+    from freefall.commands import parse_line
+
+    secret = 'Tr0ub4"dor\n3'
+    cmd = parse_line(f"type {json.dumps(secret)}")
+    typed_text.remember(secret, "password")
+    # Command line with escapes keeps the unescaped length (12) and password kind.
+    assert typed_text.scrub(cmd.raw) == "type [typed 12 chars: password]"
+    assert (
+        typed_text.scrub(f'{cmd.raw} (always asks: credentials: field "Password")')
+        == 'type [typed 12 chars: password] (always asks: credentials: field "Password")'
+    )
+    # JSON-escaped and command-escaped forms of remembered values never leak outside type lines either.
+    dumped = json.dumps({"s": secret})
+    assert secret not in typed_text.scrub(dumped)
+    assert json.dumps(secret)[1:-1] not in typed_text.scrub(dumped)
+    assert typed_text.scrub(dumped) == '{"s": "[typed 12 chars: password]"}'
+    assert typed_text.scrub(f'done "typed {json.dumps(secret)[1:-1]}"') == 'done "typed [typed 12 chars: password]"'
+    # Non-ASCII remembered values are also scrubbed in ASCII-escaped JSON.
+    uni = "café-secret"
+    typed_text.remember(uni, "credential")
+    assert typed_text.scrub(json.dumps({"s": uni})) == '{"s": "[typed 11 chars: credential]"}'
 
 
 def test_recovery_hint_tells_the_planner_how_to_type_into_a_password_field():
