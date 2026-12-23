@@ -1398,6 +1398,19 @@ def cmd_bench(args) -> int:
 
 
 # ---------------------------------------------------------------------- models
+KEY_CHECK_VENDORS = ("openai", "anthropic", "gemini", "openrouter", "deepseek")
+
+
+def cmd_key_check(args) -> int:
+    """One JSON line with the verdict (for the app's key field). The key is read
+    from stdin so it is never in a process list, and is never printed."""
+    from . import key_check
+
+    key = sys.stdin.readline(key_check.MAX_KEY + 2)
+    print(json.dumps({"verdict": key_check.check(args.key_vendor, key, _config_from_args(args))}))
+    return 0
+
+
 def cmd_models(args) -> int:
     """Public model list of OpenRouter or Vercel AI Gateway, no key sent."""
     from . import catalog
@@ -1503,6 +1516,11 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.set_defaults(func=cmd_doctor)
+
+    kc = sub.add_parser("key-check", help="ask a provider whether an API key works (the key is read from stdin)")
+    kc.add_argument("--config", help="TOML config path")
+    kc.add_argument("--provider", dest="key_vendor", required=True, choices=sorted(KEY_CHECK_VENDORS))
+    kc.set_defaults(func=cmd_key_check)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
     m.add_argument("--config", help="TOML config path")
@@ -1796,16 +1814,66 @@ def exit_with_app(stdin=None) -> None:
     import threading
 
     stream = stdin or sys.stdin.buffer
+    poll = _pipe_poller(stream) if sys.platform == "win32" else None
 
     def watch():
         try:
-            while stream.read(4096):
-                pass
+            if poll is not None:
+                # Windows: never sit in a blocking read on the pipe. A pending
+                # synchronous ReadFile on stdin blocks every other use of that
+                # handle, and a DLL whose C runtime looks at the standard
+                # handles while it loads (numpy's, for the local speech model)
+                # then holds the loader lock forever: the next import in any
+                # thread hangs, and Live never started (Windows port).
+                while poll():
+                    time.sleep(0.25)
+            else:
+                while stream.read(4096):
+                    pass
         except (OSError, ValueError):
             pass
         os.kill(os.getpid(), signal.SIGTERM)
 
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
+
+
+def _pipe_poller(stream):
+    """Windows: a function that reads what is waiting in the pipe behind
+    `stream` without blocking and says whether the other end is still open,
+    or None when `stream` is not a pipe (a console, a file)."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    try:
+        handle = msvcrt.get_osfhandle(stream.fileno())
+    except (OSError, ValueError, AttributeError):
+        return None
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    peek = kernel32.PeekNamedPipe
+    peek.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    peek.restype = wintypes.BOOL
+    available = wintypes.DWORD()
+    if not peek(handle, None, 0, None, ctypes.byref(available), None):
+        if ctypes.get_last_error() == 109:  # ERROR_BROKEN_PIPE: already closed
+            return lambda: False
+        return None  # not a pipe
+
+    def poll() -> bool:
+        if not peek(handle, None, 0, None, ctypes.byref(available), None):
+            return False  # the app closed its end
+        if available.value:
+            os.read(stream.fileno(), available.value)  # only what is there: never blocks
+        return True
+
+    return poll
 
 
 def cmd_serve(args):

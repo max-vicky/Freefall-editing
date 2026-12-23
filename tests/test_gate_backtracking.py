@@ -37,6 +37,14 @@ FLOOR_MS = 0.5
 MAX_RATIO = 3.0
 # Python 3.11 to 3.13 on an M-series Mac: the slowest unit takes about 2.5 ms.
 CAP_MS = 10.0
+# A slower machine is judged against itself: the cap is at least CAP_FACTOR
+# times the same check on plain text of the same length, timed right next to
+# it (so load slows both). On a Windows 11 laptop the deny check takes 6.8 ms
+# on plain text at the cap and 9 ms on the worst unit (1.3x): over 10 ms
+# whenever the machine is busy, while still linear. Backtracking is many times
+# the plain-text time and the growth check above does not change.
+CAP_FACTOR = 4.0
+PLAIN_UNIT = "the quick brown fox "
 # A search this slow at a small size is exponential: fail before larger ones.
 ABORT_MS = 200.0
 
@@ -96,6 +104,11 @@ def _grows(check, small: str, big: str):
     return last if _fails_again(fails) else None
 
 
+def _cap_ms(check, length: int, runs: int) -> float:
+    """The cap for one try: CAP_MS, or CAP_FACTOR times plain text on a slower machine."""
+    return max(CAP_MS, CAP_FACTOR * _ms(check, _whole("", PLAIN_UNIT, length), runs))
+
+
 def _whole(prefix: str, unit: str, length: int) -> str:
     """The prefix and as many whole units as fit in length characters (a cut
     unit can end in a match, which answers early and hides the growth)."""
@@ -137,7 +150,13 @@ def _sweep(say) -> None:
                     grown = _grows(check, small, big)
                     if grown:
                         say(f"slow {label}: {what} {grown[0]:.2f} -> {grown[1]:.2f} ms")
-                if _fails_again(lambda runs, check=check, text=cap_text: _ms(check, text, runs) > CAP_MS):
+
+                # Plain text is timed only for a try over CAP_MS (a slower machine).
+                def over_cap(runs, check=check, text=cap_text) -> bool:
+                    took_ms = _ms(check, text, runs)
+                    return took_ms > CAP_MS and took_ms > _cap_ms(check, len(text), runs)
+
+                if _fails_again(over_cap):
                     say(f"slow {label}: over {CAP_MS} ms at the cap")
                 took = time.perf_counter() - start
                 if took > CASE_S:

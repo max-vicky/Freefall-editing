@@ -1,0 +1,43 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The popover window: its own commands and event listening. No fs, shell, http, opener or window control from the webview: hide_window only hides this window, and open_key_page takes a provider id and opens the address Rust holds for it.",
+  "windows": [
+    "popover"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "allow-boot",
+    "allow-ask",
+    "allow-stop-task",
+    "allow-ask-cancel",
+    "allow-list-tasks",
+    "allow-brain-status",
+    "allow-key-status",
+    "allow-key-set",
+    "allow-key-remove",
+    "allow-key-check",
+    "allow-open-key-page",
+    "allow-hide-window",
+    "allow-list-apps",
+    "allow-settings-get",
+    "allow-settings-set",
+    "allow-accept-consent",
+    "allow-set-context",
+    "allow-ptt-press",
+    "allow-ptt-release",
+    "allow-speech-status",
+    "allow-speech-install",
+    "allow-speech-cancel",
+    "allow-speech-remove",
+    "allow-history-list",
+    "allow-history-clear",
+    "allow-notes",
+    "allow-update-check",
+    "allow-permissions-check",
+    "allow-chatgpt-check",
+    "allow-onboarding"
+  ]
+}

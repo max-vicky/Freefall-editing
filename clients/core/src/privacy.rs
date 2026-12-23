@@ -279,6 +279,28 @@ const CONTROLS: [&str; 13] = [
 ];
 const CONTENT: [&str; 2] = ["text", "image"];
 
+/// Where the target's password (secure) fields are, in frame pixels. The table
+/// gives their role and frame only; drawings are kept off them (`Client::draw_op`).
+pub fn secure_rects(roots: &[AxNode], binding: TargetBinding) -> Vec<[i64; 4]> {
+    fn walk(n: &AxNode, binding: TargetBinding, out: &mut Vec<[i64; 4]>) {
+        if n.owner.is_some() && n.owner != Some(binding) {
+            return;
+        }
+        if n.secure {
+            out.push(n.rect);
+            return; // its children are inside it
+        }
+        for c in &n.children {
+            walk(c, binding, out);
+        }
+    }
+    let mut out = Vec::new();
+    for r in roots {
+        walk(r, binding, &mut out);
+    }
+    out
+}
+
 /// Build the numbered element table of the bound target: enabled controls,
 /// then disabled ones, then text and images, each in reading order; at most
 /// 150 (`truncated` when more). Nodes of other processes and their subtrees,
