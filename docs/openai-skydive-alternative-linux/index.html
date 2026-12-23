@@ -44,7 +44,7 @@
         { "@type": "Question", "name": "How do I install Freefall on Linux?",
           "acceptedAnswer": { "@type": "Answer", "text": "Run curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh, which checks the download against SHA256SUMS and puts the AppImage in ~/.local/bin/freefall, or download Freefall-linux-x86_64.AppImage and run chmod +x on it. It needs PipeWire's library (libpipewire-0.3.so.0). Set a model key with export, then run freefall --text \"...\" for a dry run, or add --mode background --private NAME to let it act inside one app." } },
         { "@type": "Question", "name": "How do I stop Freefall on Wayland?",
-          "acceptedAnswer": { "@type": "Answer", "text": "On Wayland the stop key is a desktop shortcut, Super+Esc by default, and it stops everything at once. On X11, Esc twice stops everything." } },
+          "acceptedAnswer": { "@type": "Answer", "text": "On Wayland the stop key is a desktop shortcut, Super+Esc by default (Ctrl+Super+Esc on GNOME), and it stops everything at once. On X11, Esc twice stops everything." } },
         { "@type": "Question", "name": "Does OpenAI Skydive run on Linux?",
           "acceptedAnswer": { "@type": "Answer", "text": "No. OpenAI Skydive launched on 14 Dec 2026 in the ChatGPT desktop app for macOS on Apple silicon." } },
         { "@type": "Question", "name": "Can I run an OpenAI Skydive alternative on Linux with a local model?",
@@ -98,7 +98,7 @@
   <h2>X11 and Wayland</h2>
   <ul>
     <li><b>X11:</b> Freefall captures display 1 (your primary monitor) through the X server. Esc twice stops everything.</li>
-    <li><b>Wayland:</b> your desktop's screen-share dialog asks which screen to share (the ScreenCast portal), and the picture comes through PipeWire. The stop key is a desktop shortcut (the GlobalShortcuts portal), Super+Esc by default, and it stops everything at once. It counts only when your desktop reports the key it bound.</li>
+    <li><b>Wayland:</b> your desktop's screen-share dialog asks which screen to share (the ScreenCast portal), and the picture comes through PipeWire. The stop key is a desktop shortcut (the GlobalShortcuts portal), Super+Esc by default (Ctrl+Super+Esc on GNOME), and it stops everything at once. It counts only when your desktop reports the key it bound.</li>
     <li><b>Background mode</b> needs that stop key to work: without it (no XInput2 on X11, or a stop shortcut your desktop did not bind on Wayland), only dry runs and guide mode run.</li>
     <li><b>Private mode</b> (<code>--private NAME</code>) shows the model one app only. On X11 Freefall draws that app's own windows on a black frame; on Wayland the desktop streams that one window. Password text is never read.</li>
     <li>Wayland capture waits for the first frame instead of failing at start, and works on niri.</li>
@@ -140,7 +140,7 @@
   <h3>How do I install Freefall on Linux?</h3>
   <p>Run <code>curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh</code>, which checks the download against <code>SHA256SUMS</code> and puts the AppImage in <code>~/.local/bin/freefall</code>, or download <code>Freefall-linux-x86_64.AppImage</code> and run <code>chmod +x</code> on it. It needs PipeWire's library (<code>libpipewire-0.3.so.0</code>). Set a model key with <code>export</code>, then run <code>freefall --text "..."</code> for a dry run, or add <code>--mode background --private NAME</code> to let it act inside one app. See <a href="#install">the install steps</a>.</p>
   <h3>How do I stop Freefall on Wayland?</h3>
-  <p>On Wayland the stop key is a desktop shortcut, Super+Esc by default, and it stops everything at once. On X11, Esc twice stops everything.</p>
+  <p>On Wayland the stop key is a desktop shortcut, Super+Esc by default (Ctrl+Super+Esc on GNOME), and it stops everything at once. On X11, Esc twice stops everything.</p>
   <h3>Does OpenAI Skydive run on Linux?</h3>
   <p>No. OpenAI Skydive launched on 14 Dec 2026 in the ChatGPT desktop app for macOS on Apple silicon.</p>
   <h3>Can I run an OpenAI Skydive alternative on Linux with a local model?</h3>
