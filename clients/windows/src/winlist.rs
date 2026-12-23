@@ -6,7 +6,7 @@
 //! time (GetProcessTimes); a process counts as alive only while a zero-timeout
 //! wait on its handle times out (win/probe.rs), never from its exit time.
 
-use freefall_client_core::privacy::{TargetBinding, WindowInfo, is_password_manager, visible_vaults};
+use freefall_client_core::privacy::{TargetBinding, WindowInfo, is_password_manager, visible_vaults_for};
 
 /// Which monitor streams a re-enumerated layout invalidates (#748), pure:
 /// a stream (keyed by -(display index + 1)) survives only when its monitor
@@ -169,23 +169,36 @@ pub fn window_infos(raws: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>)
 
 /// On-screen windows of password managers (privacy::is_password_manager), by
 /// the image path of the app that owns each window (`exe`) and its title.
-/// Frames black them out, in full screen and in Private mode.
-pub fn password_manager_rects(
+/// Frames black them out, in full screen and in Private mode. With
+/// `target_pid` (Private mode), a vault of that process is covered only by
+/// its own windows: other apps' windows are not in the frame.
+pub fn password_manager_rects_for(
     raws: &[RawWindow],
+    target_pid: Option<u32>,
     exe: &dyn Fn(u32) -> Option<String>,
     title: &dyn Fn(isize) -> String,
 ) -> Vec<[f64; 4]> {
     // EnumWindows lists top first: each vault loses the parts that opaque,
-    // captured windows in front of it cover (privacy::visible_vaults).
-    visible_vaults(
+    // captured windows in front of it cover (privacy::visible_vaults_for).
+    visible_vaults_for(
         raws,
         |w| {
             let (pid, _) = owner(w);
             w.on_screen() && is_password_manager(&exe(pid).unwrap_or_default(), &title(w.hwnd))
         },
         |w| w.on_screen() && !w.see_through && !w.excluded_from_capture,
+        |w| target_pid.is_some_and(|pid| owner(w).0 == pid),
+        target_pid.is_some(),
         RawWindow::rect,
     )
+}
+
+pub fn password_manager_rects(
+    raws: &[RawWindow],
+    exe: &dyn Fn(u32) -> Option<String>,
+    title: &dyn Fn(isize) -> String,
+) -> Vec<[f64; 4]> {
+    password_manager_rects_for(raws, None, exe, title)
 }
 
 /// The target's windows to capture in Private mode, bottom first (paint
@@ -457,6 +470,69 @@ mod tests {
             password_manager_rects(&raws, &exe, &title),
             vec![[0.0, 0.0, 200.0, 300.0]]
         );
+    }
+
+    #[test]
+    fn private_mode_target_vaults_are_not_covered_by_other_apps_windows() {
+        // Top first: another app's opaque window over 1Password (pid 11) and
+        // over Explorer's Credential Manager (pid 12). Scoped to the vault's
+        // own process, the other app covers nothing; unscoped both are hidden.
+        let raws = vec![
+            raw(1, 10, [0, 0, 800, 600]),
+            raw(2, 11, [100, 100, 500, 400]),
+            raw(3, 12, [0, 0, 100, 100]),
+        ];
+        let exe = |pid: u32| {
+            Some(
+                match pid {
+                    10 => r"C:\fixture\Safari.exe",
+                    11 => r"C:\fixture\1Password.exe",
+                    _ => r"C:\Windows\explorer.exe",
+                }
+                .to_string(),
+            )
+        };
+        let title = |hwnd: isize| {
+            if hwnd == 3 {
+                "Credential Manager".into()
+            } else {
+                String::new()
+            }
+        };
+        assert_eq!(
+            password_manager_rects_for(&raws, Some(11), &exe, &title),
+            vec![[100.0, 100.0, 400.0, 300.0]]
+        );
+        assert_eq!(
+            password_manager_rects_for(&raws, Some(12), &exe, &title),
+            vec![[0.0, 0.0, 100.0, 100.0]]
+        );
+        assert!(password_manager_rects(&raws, &exe, &title).is_empty());
+    }
+
+    #[test]
+    fn private_mode_normal_target_still_covers_a_background_vault() {
+        // Top first: the FixtureApp target (pid 10) over the right part of a
+        // 1Password window (pid 11). Its pixels are in the Private-mode
+        // frame, so it still covers the vault; the left part is blacked out.
+        let raws = vec![raw(1, 10, [200, 0, 600, 400]), raw(2, 11, [0, 0, 400, 300])];
+        let exe = |pid: u32| {
+            Some(
+                if pid == 10 {
+                    r"C:\fixture\FixtureApp.exe"
+                } else {
+                    r"C:\fixture\1Password.exe"
+                }
+                .to_string(),
+            )
+        };
+        let title = |_| String::from("FixtureApp");
+        assert_eq!(
+            password_manager_rects_for(&raws, Some(10), &exe, &title),
+            vec![[0.0, 0.0, 200.0, 300.0]]
+        );
+        let covered = vec![raw(1, 10, [-10, -10, 500, 500]), raw(2, 11, [0, 0, 400, 300])];
+        assert!(password_manager_rects_for(&covered, Some(10), &exe, &title).is_empty());
     }
 
     #[test]

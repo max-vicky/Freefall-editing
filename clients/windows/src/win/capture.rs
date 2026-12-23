@@ -391,7 +391,7 @@ impl Capture for WinCapture {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
             let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
-            let hide = plan.hidden_after_grab(probe::password_manager_windows);
+            let hide = plan.hidden_after_grab(|| probe::password_manager_windows_for(plan.target_pid));
             black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
             return self.encode(img, None);
         };
@@ -444,12 +444,16 @@ impl Capture for WinCapture {
             })
             .collect();
         let mut img = frame::composite(plan.region, &layers);
-        let hide = plan.hidden_after_grab(probe::password_manager_windows);
+        let hide = plan.hidden_after_grab(|| probe::password_manager_windows_for(plan.target_pid));
         black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
         self.encode(img, Some(target))
     }
 
     fn password_manager_windows(&self) -> Vec<[f64; 4]> {
         probe::password_manager_windows()
+    }
+
+    fn password_manager_windows_for(&self, target_pid: Option<u32>) -> Vec<[f64; 4]> {
+        probe::password_manager_windows_for(target_pid)
     }
 }
