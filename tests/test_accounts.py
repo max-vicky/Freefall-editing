@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from freefall import accounts
-from freefall.cli import agent_accounts_check
+from freefall.cli import agent_accounts_check, agent_accounts_heading
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="shell-script fakes and POSIX ownership checks")
 
@@ -126,3 +126,10 @@ def test_doctor_lines_come_from_detect_only():
     assert lines[0] == "ChatGPT (codex): signed in; use provider chatgpt: (no API key)"
     assert lines[1] == "Claude (claude): not found"
     assert lines[2] == "Antigravity (agy): not found"
+
+
+def test_doctor_heading_names_a_mac_only_on_a_mac():
+    assert "on this Mac" in agent_accounts_heading("darwin")
+    for platform in ("win32", "linux"):
+        heading = agent_accounts_heading(platform)
+        assert "on this computer" in heading and "Mac" not in heading

@@ -745,6 +745,12 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def agent_accounts_heading(platform: str | None = None) -> str:
+    """The doctor's heading for `agent_accounts_check`: "this Mac" only on a Mac."""
+    where = "this Mac" if (platform or sys.platform) == "darwin" else "this computer"
+    return f"Agent CLIs signed in on {where} (their own status command only):"
+
+
 def agent_accounts_check(detect=None) -> list[str]:
     """`codex login status`, `claude auth status` and `agy login --status`, at
     once, each with a deadline; categories only, no credential file opened."""
@@ -844,7 +850,7 @@ def cmd_doctor(args) -> int:
     print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print_report(f"ChatGPT plan: {plan_line}", rest="  ")
-    print_report("Agent CLIs signed in on this Mac (their own status command only):")
+    print_report(agent_accounts_heading())
     for line in agent_accounts_check():
         print_report(line, first="  ", rest="    ")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
