@@ -14,6 +14,13 @@ public struct FrameGate {
     public static let cols = 256, rows = 160
     public var threshold: Int
     public private(set) var last: [UInt8]?
+    /// Where the last `feed` saw changes, as separate `[x, y, w, h]` rects in
+    /// frame pixels. The rect `feed` returns is the box around all of them,
+    /// which also covers everything in between. Empty when nothing changed;
+    /// nil when unknown (first frame, or too scattered to list), so callers
+    /// fall back to the returned rect.
+    public private(set) var changedRects: [[Int]]?
+    static let maxRects = 512
 
     public init(threshold: Int = 6) { self.threshold = threshold }
 
@@ -38,21 +45,58 @@ public struct FrameGate {
     public mutating func feed(_ grid: [UInt8], width: Int, height: Int) -> [Int]? {
         guard let prev = last, prev.count == grid.count else {
             last = grid
+            changedRects = nil
             return [0, 0, width, height]
         }
+        var baseline = prev
         var minC = Int.max, minR = Int.max, maxC = -1, maxR = -1
-        for i in 0..<grid.count where abs(Int(grid[i]) - Int(prev[i])) > threshold {
-            let r = i / Self.cols, c = i % Self.cols
-            minC = min(minC, c); maxC = max(maxC, c); minR = min(minR, r); maxR = max(maxR, r)
+        // Runs of changed cells, row by row; a run directly below one with the
+        // same columns extends it. In cells: (first col, last col, first row, last row).
+        var runs: [(c0: Int, c1: Int, r0: Int, r1: Int)] = []
+        var open: [Int: Int] = [:]  // c0 -> index in `runs` of a run ending on the previous row
+        for r in 0..<Self.rows {
+            var next: [Int: Int] = [:]
+            var c = 0
+            while c < Self.cols {
+                guard abs(Int(grid[r * Self.cols + c]) - Int(prev[r * Self.cols + c])) > threshold else {
+                    c += 1
+                    continue
+                }
+                let c0 = c
+                while c < Self.cols, abs(Int(grid[r * Self.cols + c]) - Int(prev[r * Self.cols + c])) > threshold {
+                    // Only cells reported as changed move their baseline, so a
+                    // slow fade keeps accumulating while other areas change.
+                    baseline[r * Self.cols + c] = grid[r * Self.cols + c]
+                    c += 1
+                }
+                let c1 = c - 1
+                minC = min(minC, c0); maxC = max(maxC, c1); minR = min(minR, r); maxR = max(maxR, r)
+                if let i = open[c0], runs[i].c1 == c1 {
+                    runs[i].r1 = r
+                    next[c0] = i
+                } else {
+                    runs.append((c0, c1, r, r))
+                    next[c0] = runs.count - 1
+                }
+            }
+            open = next
         }
-        guard maxC >= 0 else { return nil }
-        // Keep the baseline until a change is reported so successive small
-        // updates can accumulate instead of disappearing into heartbeats.
-        last = grid
+        guard maxC >= 0 else {
+            changedRects = []
+            return nil
+        }
+        last = baseline
         let cw = Double(width) / Double(Self.cols), rh = Double(height) / Double(Self.rows)
-        let x = Int(Double(minC) * cw), y = Int(Double(minR) * rh)
-        return [x, y, Int(Double(maxC + 1) * cw) - x, Int(Double(maxR + 1) * rh) - y]
+        func rect(_ c0: Int, _ c1: Int, _ r0: Int, _ r1: Int) -> [Int] {
+            let x = Int(Double(c0) * cw), y = Int(Double(r0) * rh)
+            return [x, y, Int(Double(c1 + 1) * cw) - x, Int(Double(r1 + 1) * rh) - y]
+        }
+        changedRects = runs.count > Self.maxRects ? nil : runs.map { rect($0.c0, $0.c1, $0.r0, $0.r1) }
+        return rect(minC, maxC, minR, maxR)
     }
 
-    public mutating func reset() { last = nil }
+    public mutating func reset() {
+        last = nil
+        changedRects = nil
+    }
 }
