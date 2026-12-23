@@ -153,10 +153,18 @@ pub const FAKE_TARGET: TargetBinding = TargetBinding {
     start_time: 1,
 };
 const TASK_TIMEOUT: &str = "timed out before the task ended";
-/// Brain errors that refuse the request itself: the model has no key, or a
-/// scripted demo model was asked to act outside dry-run.
+/// Brain errors that refuse the request itself: the model has no key, a
+/// scripted demo model was asked to act outside dry-run, or the model spec
+/// can never work (a vendor with no model, public #2487).
 /// Push-to-talk failures end the run too: nothing was transcribed, so no task will come.
-const REFUSED_REQUEST: [&str; 5] = ["missing_key", "dry_run_only", "audio", "audio_empty", "audio_busy"];
+const REFUSED_REQUEST: [&str; 6] = [
+    "missing_key",
+    "dry_run_only",
+    "bad_config",
+    "audio",
+    "audio_empty",
+    "audio_busy",
+];
 /// The prefix of a confirmation question on stdout (the tray looks for it).
 pub const CONFIRM_PREFIX: &str = "confirm-request:";
 /// What a run without `--text` prints: it captured nothing.
@@ -1136,6 +1144,11 @@ mod tests {
                 "freefall-linux/0.2",
                 "dry_run_only",
                 "The demo model only runs in dry run.",
+            ),
+            (
+                "freefall-windows/0.2",
+                "bad_config",
+                "provider spec 'gemini' needs a model, e.g. gemini:<model>",
             ),
         ];
         for (client, code, message) in cases {
