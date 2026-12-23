@@ -52,7 +52,7 @@ public enum KeyCheck {
         case "Anthropic":
             return Route(vendor: "anthropic", base: "https://api.anthropic.com/v1", path: "/models",
                          headers: { ["x-api-key": $0, "anthropic-version": "2023-06-01"] })
-        case "Gemini":
+        case "Gemini", "Gemini Computer Use":
             return Route(vendor: "gemini", base: "https://generativelanguage.googleapis.com/v1beta", path: "/models",
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)

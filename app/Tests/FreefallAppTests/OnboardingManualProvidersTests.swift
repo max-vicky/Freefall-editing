@@ -20,6 +20,11 @@ import Testing
 }
 
 @MainActor
+@Test func configureManuallyOffersGeminiComputerUse() {
+    #expect(OnboardingView.manualProviders.contains { $0.value == "Gemini Computer Use" })
+}
+
+@MainActor
 @Test func everyManualChoiceIsAKnownProvider() {
     let known = Set(BrainLaunch.providers.map(\.name))
     for choice in OnboardingView.manualProviders {

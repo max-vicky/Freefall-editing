@@ -110,7 +110,7 @@ public enum ModelChoice {
             }
         }
         if chatgpt.usable { return (ChatGPTPlan.providerName, BrainLaunch.provider(named: ChatGPTPlan.providerName).defaultModel) }
-        for p in keyed where !measured.contains(p.vendor) {
+        for p in keyed where p.autoDefault && !measured.contains(p.vendor) {
             let model = preselectedModel(provider: p.name, picks: picks)
             if let account = p.keyAccount, keySaved(account), !picks.unsafe(model) { return (p.name, model) }
         }

@@ -12,8 +12,20 @@ public enum BrainLaunch {
         public let keyAccount: String?  // Keychain account = env var name
         public let defaultModel: String
         public let keyHint: String  // where to get a key, plain words
+        /// Whether saving this provider's key alone can auto-select it on a fresh install.
+        public let autoDefault: Bool
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
+
+        public init(name: String, vendor: String, keyAccount: String?, defaultModel: String, keyHint: String,
+                    autoDefault: Bool = true) {
+            self.name = name
+            self.vendor = vendor
+            self.keyAccount = keyAccount
+            self.defaultModel = defaultModel
+            self.keyHint = keyHint
+            self.autoDefault = autoDefault
+        }
     }
 
     /// What a change of provider, model or key does to a running setup.
@@ -49,6 +61,8 @@ public enum BrainLaunch {
                  defaultModel: "claude-haiku-5-5", keyHint: "console.anthropic.com/settings/keys"),
         Provider(name: "Gemini", vendor: "gemini", keyAccount: "GEMINI_API_KEY",
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
+        Provider(name: "Gemini Computer Use", vendor: "gemini-computer-use", keyAccount: "GEMINI_API_KEY",
+                 defaultModel: "gemini-4-neon", keyHint: "aistudio.google.com/apikey", autoDefault: false),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
@@ -59,8 +73,14 @@ public enum BrainLaunch {
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
 
-    /// Every Keychain account the app can store (Settings > Models > API keys).
-    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
+    /// Every Keychain account the app can store (Settings > Models > API keys), deduplicated in provider order.
+    public static var keyAccounts: [String] {
+        var seen: [String] = []
+        for account in providers.compactMap(\.keyAccount) where !seen.contains(account) {
+            seen.append(account)
+        }
+        return seen
+    }
 
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the
