@@ -1229,6 +1229,22 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         raise
 
 
+def cmd_chat(args) -> int:
+    from .chat import chat
+
+    try:
+        return asyncio.run(
+            chat(
+                _config_from_args(args),
+                memory=args.memory,
+                api_profile=args.api_profile,
+                recall_model=args.recall_model,
+            )
+        )
+    except KeyboardInterrupt:
+        return 130
+
+
 def cmd_run(args) -> int:
     from .typed_text import scrub_console
 
@@ -1501,6 +1517,15 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
 
+    chat = sub.add_parser("chat", help="ask follow-up questions in a text-only conversation")
+    chat.add_argument("--config", help="TOML config path")
+    source = chat.add_mutually_exclusive_group()
+    source.add_argument("--provider", help="vendor:model (defaults to the configured planner)")
+    source.add_argument("--api-profile", metavar="JSON", help="load a Chat Completions endpoint and prompt for its key")
+    chat.add_argument("--memory", metavar="PROFILE", help="save and resume an encrypted Windows chat profile")
+    chat.add_argument("--recall-model", metavar="DIR", help="local BGE ONNX model directory for /recall on")
+    chat.set_defaults(func=cmd_chat)
+
     d = sub.add_parser("doctor", help="check permissions, keys and providers")
     common(d)
     d.add_argument("--ping", action="store_true", help="send a tiny request to each provider with a key")
@@ -1553,6 +1578,12 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument(
+        "--guide-memory",
+        nargs=3,
+        metavar=("PROFILE", "TOPIC", "APP"),
+        help="use saved Windows app preferences for matching private Guide requests",
+    )
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
     serve.add_argument(
@@ -1821,6 +1852,16 @@ def cmd_serve(args):
     # line (an error, a traceback) prints as its length and kind only.
     scrub_console()
     cfg = _config_from_args(args)
+    guide_preferences = None
+    if getattr(args, "guide_memory", None):
+        from .chat_profile import GuidePreferences
+
+        if args.host not in {"localhost", "127.0.0.1", "::1"} or not cfg.app_notes:
+            raise ConfigError("--guide-memory requires a loopback server and app notes enabled.")
+        try:
+            guide_preferences = GuidePreferences(cfg, *args.guide_memory)
+        except (OSError, ValueError) as exc:
+            raise ConfigError(str(exc)) from exc
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     if getattr(args, "only_named_hosted", False):
@@ -1863,7 +1904,8 @@ def cmd_serve(args):
         flush=True,
     )
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        options = {"guide_preferences": guide_preferences} if guide_preferences else {}
+        asyncio.run(serve(args.host, args.port, cfg, **options))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
