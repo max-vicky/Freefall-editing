@@ -1534,26 +1534,103 @@ extension Step {
     /// What history.json keeps of this step: a typed value only as its length
     /// ("Typed 12 chars"), never the text. The step on screen keeps the words
     /// until the app quits. Older files lose their typed text on the next save.
-    /// The text this step typed, nil for any other step.
-    var typedText: String? {
+    /// The text this step typed, nil for any other step or one already saved
+    /// as its length.
+    var typedText: String? { typedValue?.text }
+
+    var persisted: Step {
+        guard let (prefix, value) = typedValue else { return self }
+        let n = value.unicodeScalars.count
+        let chars = n == 1 ? "char" : "chars"
+        var s = self
+        s.line = "\(prefix) [typed \(n) \(chars)]"
+        s.text = "Typed \(n) \(chars)"
+        return s
+    }
+
+    /// The command prefix ("type" or "type #N") and typed value; nil for a
+    /// non-typing step or one already saved as "[typed N chars]".
+    private var typedValue: (prefix: String, text: String)? {
+        if Self.isPersisted(line: line, text: text) { return nil }
         switch CommandParser.parse(line)?.command {
-        case .type(let t)?, .typeElement(_, let t)?: return t
+        case .type(let t)?: return ("type", t)
+        case .typeElement(let el, let t)?: return ("type #\(el)", t)
+        case nil: return Self.unparsedType(line)
         default: return nil
         }
     }
 
-    var persisted: Step {
-        let n: Int, prefix: String
-        switch CommandParser.parse(line)?.command {
-        case .type(let t)?: (n, prefix) = (t.unicodeScalars.count, "type")
-        case .typeElement(let el, let t)?: (n, prefix) = (t.unicodeScalars.count, "type #\(el)")
-        default: return self
+    /// A step already written by `persisted`: canonical `type [#N] [typed M chars]`
+    /// line (no quotes) and matching `Typed M chars` display text.
+    private static func isPersisted(line: String, text: String) -> Bool {
+        line.range(of: #"^type(?: #\d+)? \[typed \d+ chars?(?:: (?:text|password|email|phone|card|code|pin|secret))?\]$"#, options: .regularExpression) != nil
+            && text.range(of: #"^Typed \d+ chars?$"#, options: .regularExpression) != nil
+    }
+
+    /// A type/write line the parser rejected or did not recognize, redacted
+    /// anyway; nil when it is not a typing line.
+    private static func unparsedType(_ line: String) -> (prefix: String, text: String)? {
+        var s = line
+        for (a, b) in [("“", "\""), ("”", "\""), ("„", "\""), ("‘", "'"), ("’", "'")] {
+            s = s.replacingOccurrences(of: a, with: b)
         }
-        var s = self
-        let chars = n == 1 ? "char" : "chars"
-        s.line = "\(prefix) [typed \(n) \(chars)]"
-        s.text = "Typed \(n) \(chars)"
-        return s
+        s = s.trimmingCharacters(in: .whitespaces)
+        while let r = s.range(of: #"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)"#, options: .regularExpression) {
+            s.removeSubrange(r)
+            s = s.trimmingCharacters(in: .whitespaces)
+        }
+        while s.hasSuffix("`") { s.removeLast() }
+        s = s.trimmingCharacters(in: .whitespaces)
+        if let r = s.range(of: #"^([A-Za-z_]+)\((.*)\)\s*;?$"#, options: .regularExpression),
+           r == s.startIndex..<s.endIndex,
+           let open = s.firstIndex(of: "("), let close = s.lastIndex(of: ")")
+        {
+            s = String(s[..<open]) + " " + String(s[s.index(after: open)..<close])
+        }
+        guard let verb = s.range(of: #"(?i)^(?:type|write)(?=[\s:"'(#]|$)"#, options: .regularExpression) else { return nil }
+        var rest = String(s[verb.upperBound...]).trimmingCharacters(in: .whitespaces)
+        var element: String?
+        if rest.hasPrefix("#"), let m = rest.range(of: #"^#(\d+)(?=\s|:|$)"#, options: .regularExpression) {
+            let digits = String(rest[rest.index(after: m.lowerBound)..<m.upperBound])
+            var after = String(rest[m.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if after.hasPrefix(":") { after = String(after.dropFirst()).trimmingCharacters(in: .whitespaces) }
+            if let el = Int(digits), el <= CommandParser.maxElementID, !after.isEmpty {
+                element = digits
+                rest = after
+            }
+        }
+        if element == nil, rest.hasPrefix(":") {
+            rest = String(rest.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        guard !rest.isEmpty else { return nil }
+        let value = Self.unquote(rest)
+        guard !value.isEmpty else { return nil }
+        return (element.map { "type #\($0)" } ?? "type", value)
+    }
+
+    private static func unquote(_ text: String) -> String {
+        let s = text.trimmingCharacters(in: .whitespaces)
+        guard s.count >= 2, let f = s.first, f == s.last, f == "\"" || f == "'" else { return s }
+        let inner = Array(s.dropFirst().dropLast())
+        var out = ""
+        var i = 0
+        while i < inner.count {
+            let ch = inner[i]
+            if ch == "\\", i + 1 < inner.count {
+                let n = inner[i + 1]
+                switch n {
+                case "n": out.append("\n")
+                case "t": out.append("\t")
+                case "\"", "'", "\\": out.append(n)
+                default: out.append("\\"); out.append(n)
+                }
+                i += 2
+                continue
+            }
+            out.append(ch)
+            i += 1
+        }
+        return out
     }
 
     /// Plain words for a command line ("click 712 116" -> "Clicked").
@@ -1613,10 +1690,16 @@ extension TaskRecord {
     /// title stays as asked: Replay runs it again.
     var persisted: TaskRecord {
         let typed = steps.compactMap(\.typedText)
+        // An unterminated quoted value keeps its opening quote (the parser's
+        // text); scrub notes quoting the value without it too.
+        let scrubbed = typed + typed.compactMap { v -> String? in
+            guard let f = v.first, let l = v.last, f == "\"" || f == "'", f != l else { return nil }
+            return String(v.dropFirst())
+        }
         var r = self
         r.steps = steps.map(\.persisted)
-        r.notes = notes.map { Self.scrub($0, values: typed) }
-        if let value = Self.typedRequest(title), typed.contains(value) {
+        r.notes = notes.map { Self.scrub($0, values: scrubbed) }
+        if let value = Self.typedRequest(title), scrubbed.contains(value) {
             r.title = "\(title.split(separator: " ", maxSplits: 1)[0]) \(Self.length(value))"
         }
         return r
@@ -1641,10 +1724,35 @@ extension TaskRecord {
         return rest.isEmpty ? nil : rest
     }
 
-    /// `s` with each value (3 characters or more, longest first) as its length.
+    /// `s` with each value (3 characters or more, longest first) as its length,
+    /// scanned once so an emitted length is never scrubbed again.
     static func scrub(_ s: String, values: [String]) -> String {
-        values.filter { $0.unicodeScalars.count >= 3 }.sorted { $0.count > $1.count }
-            .reduce(s) { $0.replacingOccurrences(of: $1, with: length($1)) }
+        let matches = Array(Set(values.filter { $0.unicodeScalars.count >= 3 }))
+            .sorted { $0.unicodeScalars.count > $1.unicodeScalars.count }
+        guard !matches.isEmpty else { return s }
+        var out = ""
+        out.reserveCapacity(s.count)
+        var i = s.startIndex
+        while i < s.endIndex {
+            let marker = s[i] == "["
+                ? s[i...].range(of: #"^\[typed \d+ chars?\]"#, options: .regularExpression)
+                : nil
+            let hit = matches.lazy.compactMap { v -> (String, Range<String.Index>)? in
+                guard let r = s.range(of: v, options: .anchored, range: i..<s.endIndex) else { return nil }
+                return (v, r)
+            }.first
+            if let marker, hit == nil || hit!.1.upperBound <= marker.upperBound {
+                out += s[marker]
+                i = marker.upperBound
+            } else if let hit {
+                out += length(hit.0)
+                i = hit.1.upperBound
+            } else {
+                out.append(s[i])
+                i = s.index(after: i)
+            }
+        }
+        return out
     }
 }
 

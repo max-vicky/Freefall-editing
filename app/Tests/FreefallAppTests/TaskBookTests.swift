@@ -132,3 +132,93 @@ private func step(_ id: String, _ line: String) -> Step {
     let back = try JSONDecoder().decode([TaskRecord].self, from: try #require(HistoryStore.encoded([record], session: "s")))
     #expect(back[0].title == title && !back[0].titleIsRedacted)
 }
+
+@Test func savingHistoryAgainKeepsTypedLengthsAndNotesUnchanged() throws {
+    let record = TaskRecord(id: "r", run: "s/1", title: "type abc", state: "done", started: Date(timeIntervalSince1970: 0),
+                            mode: "background", notes: ["typed abc"],
+                            steps: [
+                                Step(id: "c_1", line: "type \"abc\"", text: Step.words(for: "type \"abc\""), status: .done),
+                                Step(id: "c_2", line: "type #4 \"abc\"", text: Step.words(for: "type #4 \"abc\""), status: .done),
+                                Step(id: "c_3", line: "type [typed 12 chars: password]", text: "Typed 12 chars", status: .done),
+                            ])
+    var data = try #require(HistoryStore.encoded([record], session: "s"))
+    for _ in 0..<2 {
+        let loaded = try JSONDecoder().decode([TaskRecord].self, from: data)
+        data = try #require(HistoryStore.encoded(loaded, session: "s"))
+    }
+    let back = try JSONDecoder().decode([TaskRecord].self, from: data)
+    #expect(back[0].steps.map(\.line) == ["type [typed 3 chars]", "type #4 [typed 3 chars]", "type [typed 12 chars: password]"])
+    #expect(back[0].steps.map(\.text) == ["Typed 3 chars", "Typed 3 chars", "Typed 12 chars"])
+    #expect(back[0].notes == ["typed [typed 3 chars]"])
+    #expect(back[0].title == "type [typed 3 chars]")
+}
+
+@Test func notesScrubCollidingTypedValuesWithoutCorruptingLengths() throws {
+    let values = ["my-secret-password", "typed", "chars", "[ty"]
+    let steps = values.enumerated().map { i, v in
+        Step(id: "c_\(i)", line: "type \"\(v)\"", text: "", status: .done)
+    }
+    let record = TaskRecord(id: "r", run: "s/1", title: "sign in", state: "done", started: Date(timeIntervalSince1970: 0),
+                            mode: "background", notes: ["signed in with my-secret-password"], steps: steps)
+    let back = try JSONDecoder().decode([TaskRecord].self, from: try #require(HistoryStore.encoded([record], session: "s")))
+    #expect(back[0].notes == ["signed in with [typed 18 chars]"])
+    #expect(TaskRecord.scrub("hunter2 hunter", values: ["hunter", "hunter2"]) == "[typed 7 chars] [typed 6 chars]")
+    #expect(TaskRecord.scrub("[typed 18 chars] and my-secret-password", values: values) == "[typed 18 chars] and [typed 18 chars]")
+    #expect(TaskRecord.scrub("[typed 12 chars]secret", values: ["[typed 12 chars]secret"]) == "[typed 22 chars]")
+    #expect(TaskRecord.scrub("[typed 6 chars: sample]", values: ["sample"]) == "[typed 6 chars: [typed 6 chars]]")
+    #expect(TaskRecord.scrub("note cafe\u{0301}", values: ["caf\u{00E9}"]) == "note [typed 4 chars]")
+}
+
+@Test func livePlaceholderShapedTextIsStillRedacted() throws {
+    let secret = "[typed 6 chars: sample]"
+    let line = "type \"\(secret)\""
+    let record = TaskRecord(id: "r", run: "s/1", title: "type \(secret)", state: "done",
+                            started: Date(timeIntervalSince1970: 0), mode: "background",
+                            notes: ["typed \(secret)"],
+                            steps: [Step(id: "c_1", line: line, text: Step.words(for: line), status: .done)])
+    let data = try #require(HistoryStore.encoded([record], session: "s"))
+    let saved = String(decoding: data, as: UTF8.self)
+    #expect(!saved.contains("sample"))
+    let back = try JSONDecoder().decode([TaskRecord].self, from: data)
+    #expect(back[0].steps[0].line == "type [typed 23 chars]")
+    #expect(back[0].steps[0].text == "Typed 23 chars")
+    #expect(back[0].title == "type [typed 23 chars]")
+}
+
+@Test func unparsedTypeLinesStillHideTheirText() throws {
+    let long = String(repeating: "x", count: 2001)
+    let cases: [(line: String, secret: String, redacted: String, text: String)] = [
+        ("type #0 \"hunter2\"", "hunter2", "type #0 [typed 7 chars]", "Typed 7 chars"),
+        ("Type hunter2", "hunter2", "type [typed 7 chars]", "Typed 7 chars"),
+        ("type \"unterminated-secret", "unterminated-secret", "type [typed 20 chars]", "Typed 20 chars"),
+        ("type \"\(long)\"", long, "type [typed 2001 chars]", "Typed 2001 chars"),
+        ("write #0 \"hunter2\"", "hunter2", "type #0 [typed 7 chars]", "Typed 7 chars"),
+        ("write #12345678", "#12345678", "type [typed 9 chars]", "Typed 9 chars"),
+        ("type(#0 \"hunter2\")", "hunter2", "type #0 [typed 7 chars]", "Typed 7 chars"),
+        ("- `type \"hunter2\"`", "hunter2", "type [typed 7 chars]", "Typed 7 chars"),
+        ("type #0 \"a\\\"b\"", "a\"b", "type #0 [typed 3 chars]", "Typed 3 chars"),
+    ]
+    for c in cases {
+        let record = TaskRecord(id: "r", run: "s/1", title: "type \(c.secret)", state: "done",
+                                started: Date(timeIntervalSince1970: 0), mode: "background",
+                                notes: ["did \(c.secret)"],
+                                steps: [Step(id: "c_1", line: c.line, text: Step.words(for: c.line), status: .done)])
+        let data = try #require(HistoryStore.encoded([record], session: "s"))
+        let saved = String(decoding: data, as: UTF8.self)
+        #expect(!saved.contains(c.secret))
+        let back = try JSONDecoder().decode([TaskRecord].self, from: data)
+        #expect(back[0].steps[0].line == c.redacted)
+        #expect(back[0].steps[0].text == c.text)
+        #expect(back[0].titleIsRedacted)
+        let again = try JSONDecoder().decode([TaskRecord].self, from: try #require(HistoryStore.encoded(back, session: "s")))
+        #expect(again[0].steps == back[0].steps && again[0].notes == back[0].notes && again[0].title == back[0].title)
+    }
+}
+
+@Test func nonTypingStepsAreLeftUnchanged() {
+    for line in ["click 10 10", "press return", "say \"type this\"", "done \"typed ok\"", "open \"Notes\"", "note \"type x\"", "typewriter foo", "type2 bar", "Write-up pending"] {
+        let s = Step(id: "c_1", line: line, text: Step.words(for: line), status: .done)
+        #expect(s.persisted == s)
+        #expect(s.typedText == nil)
+    }
+}
