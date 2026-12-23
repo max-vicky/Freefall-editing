@@ -156,3 +156,32 @@ def test_the_brain_start_notes_say_what_was_kept_local(env):
     notes = serve_notes(cfg)
     assert notes[:2] == cfg.kept_local
     assert not any("safety checker" in n and "has no key" in n for n in notes)
+
+
+def test_keep_local_omits_macos_settings_hint_off_darwin(monkeypatch):
+    from freefall.config import Config
+    from freefall.safety import egress
+
+    cfg = Config(provider="ollama:qwen3.5:9b", named=frozenset({"provider"}))
+    monkeypatch.setattr(egress.sys, "platform", "win32")
+    notes = egress.keep_local(cfg)
+    assert any("--stt parakeet:v3" in n and "Settings > Voice" not in n for n in notes)
+
+    cfg_mac = Config(provider="ollama:qwen3.5:9b", named=frozenset({"provider"}))
+    monkeypatch.setattr(egress.sys, "platform", "darwin")
+    mac_notes = egress.keep_local(cfg_mac)
+    assert any("Settings > Voice, or --stt parakeet:v3" in n for n in mac_notes)
+
+
+def test_voice_check_omits_macos_settings_hint_off_darwin(monkeypatch):
+    from freefall import cli
+    from freefall.config import Config
+
+    cfg = Config(provider="ollama:qwen3.5:9b", stt="off", decider="local")
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    line, fix = cli.voice_check(cfg)
+    assert fix is None and "--stt parakeet:v3" in line and "Settings > Voice" not in line
+
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    mac_line, mac_fix = cli.voice_check(cfg)
+    assert mac_fix is None and "Settings > Voice" in mac_line

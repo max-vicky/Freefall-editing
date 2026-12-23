@@ -677,8 +677,11 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     if vendor == "off":
         # Not a problem to fix: typing works, and no audio goes anywhere.
         return (
-            "off (your model runs on this computer; pick a speech model here with --stt parakeet:v3 "
-            "or Settings > Voice, or set stt to choose a hosted one)",
+            (
+                "off (your model runs on this computer; pick a speech model here with --stt parakeet:v3 or Settings > Voice, or set stt to choose a hosted one)"
+                if sys.platform == "darwin"
+                else "off (your model runs on this computer; pick a speech model here with --stt parakeet:v3, or set stt to choose a hosted one)"
+            ),
             None,
         )
     if local_speech.is_local(cfg.stt):

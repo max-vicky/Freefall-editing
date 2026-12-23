@@ -222,7 +222,11 @@ def runtime_available() -> bool:
 
 def problem(spec: str) -> str | None:
     """Why this model cannot run now and what to do about it, or None."""
-    fix = f"Download it in Settings > Voice, or run: freefall speech-model install {spec}"
+    fix = (
+        f"Download it in Settings > Voice, or run: freefall speech-model install {spec}"
+        if sys.platform == "darwin"
+        else f"Run: freefall speech-model install {spec}"
+    )
     if not python_supported():
         return UNSUPPORTED
     if not runtime_available():
