@@ -1128,7 +1128,15 @@ class Session:
                 if intent.kind == "type":
                     # "type hunter2": the task title holds the value; it is stored as its length.
                     remember_typed(intent.text)
-                return self.start_instant(text, intent, mode, decider, user=user)
+                # Linux Background acts on elements only, so pointer/key instant
+                # lines are always refused there. Let the planner use type #N /
+                # press #N instead; `open` keeps its instant path.
+                if not (
+                    intent.kind != "open"
+                    and (mode or self.mode) == "background"
+                    and resolve_platform(self.platform) == "linux"
+                ):
+                    return self.start_instant(text, intent, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
