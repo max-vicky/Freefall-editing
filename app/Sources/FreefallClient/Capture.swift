@@ -80,6 +80,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var gate = FrameGate()
     var seq: UInt32 = 0
     var lastSent: Double = -1
+    /// The last encoded frame, reused for heartbeat frames: an unchanged
+    /// picture needs no new JPEG, so a quiet screen costs no encode.
+    var lastEncoded: (jpeg: Data, width: Int, height: Int, windows: Int?)?
     let ci = CIContext(options: [.cacheIntermediates: false])
     var display: DisplayGeometry
     public private(set) var framesSeen = 0
@@ -459,6 +462,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         stopLock.lock()
         _stopped = true
         stopLock.unlock()
+        lastEncoded = nil
         queue.async { [self] in
             watchdog?.cancel()
             watchdog = nil
@@ -641,7 +645,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !stopped else { return }
         let jpeg: Data?
         var windows: Int?
-        if options.guardsFrames {
+        var encoded = false
+        if changed?.isEmpty == true, let last = lastEncoded, last.width == width, last.height == height {
+            // A heartbeat on an unchanged picture: send the last JPEG again,
+            // nothing to encode.
+            jpeg = last.jpeg
+            windows = last.windows
+        } else if options.guardsFrames {
             // Private mode: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
@@ -653,6 +663,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             else { return }
             windows = out.windows
             jpeg = out.jpeg
+            encoded = true
             // The process may have exited while encoding: drop the frame.
             guard boundAlive(id) else { return }
         } else {
@@ -660,8 +671,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields + hiddenWindows(), width: width, height: height,
                                       area: area)
             jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
+            encoded = true
         }
         guard let jpeg, !stopped else { return }
+        if encoded { lastEncoded = (jpeg, width, height, windows) }
         send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
     }
 

@@ -106,6 +106,18 @@ public final class BuddyModel: ObservableObject {
     public var followPointer = true
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
+
+    /// True while something besides the idle breath is animating: flying,
+    /// the mic, a countdown, a bubble, ink, an error shake or a landing
+    /// callback. The overlay steps at 60 Hz then and breathes at 12 Hz
+    /// otherwise (see `OverlayController.stepInterval`).
+    public var wantsFastSteps: Bool {
+        if state != .idle && state != .listening { return true }
+        if micLevel > 0.001 || rawLevel > 0.001 { return true }
+        if flight != nil || tracePath != nil || !landing.isEmpty { return true }
+        if bubble != nil || confirm != nil || errorStart != nil || ripple != nil || burstStart != nil || !ink.isEmpty { return true }
+        return false
+    }
     public var onStop: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
 

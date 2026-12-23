@@ -999,6 +999,30 @@ import Testing
         #expect(BuddyState(label: "whatever") == .idle)
     }
 
+    @Test func overlayStepsFasterOnlyWhileSomethingAnimates() {
+        // 60 Hz while flying, talking, counting down, drawing or moving the pointer.
+        #expect(OverlayController.stepInterval(visible: true, fast: true) == 1.0 / 60)
+        // Idle breath runs at 12 Hz; a hidden buddy only checks 4 times a second.
+        #expect(OverlayController.stepInterval(visible: true, fast: false) == 1.0 / 12)
+        #expect(OverlayController.stepInterval(visible: false, fast: true) == 0.25)
+        #expect(OverlayController.stepInterval(visible: false, fast: false) == 0.25)
+        let m = BuddyModel()
+        m.set(state: .listening, text: "Listening")
+        #expect(!m.wantsFastSteps)  // waiting for a request: the idle breath
+        m.set(state: .idle, text: "")
+        #expect(!m.wantsFastSteps)
+        m.set(state: .thinking, text: "Thinking")
+        #expect(m.wantsFastSteps)
+        m.set(state: .listening, text: "Listening")
+        m.micLevel = 0.4
+        #expect(m.wantsFastSteps)  // push-to-talk or Live is open
+        m.micLevel = 0
+        m.requestConfirm(id: "c1", summary: "Press Search", countdown: 3)
+        #expect(m.wantsFastSteps)  // a countdown is running
+        m.answerConfirm(false)
+        #expect(!m.wantsFastSteps)
+    }
+
     @Test func confirmationCountsDownPausesOnHoverAndTimesOutToNo() {
         let m = BuddyModel()
         var answer: Bool?
