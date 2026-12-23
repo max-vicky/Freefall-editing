@@ -263,7 +263,7 @@ MAX_TALK_S = 120
 
 
 class Session:
-    def __init__(self, cfg, ws=None, task_ids=None):
+    def __init__(self, cfg, ws=None, pairing=None, task_ids=None):
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
@@ -283,6 +283,8 @@ class Session:
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
+        self.pending_confirms = {}
+        self.pairing = pairing
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
@@ -425,7 +427,14 @@ class Session:
             await self.emit("computer.label.updated", label=value)
 
     async def request(self, key, kind, timeout, **data):
-        future = self.pending[key] = asyncio.get_running_loop().create_future()
+        loop = asyncio.get_running_loop()
+        future = self.pending[key] = loop.create_future()
+        if kind == "confirm.request":
+            self.pending_confirms[key] = {
+                "summary": str(data.get("summary", ""))[:400],
+                "countdown_s": data.get("countdown_s", 0),
+                "expires_at": loop.time() + timeout,
+            }
         try:
             await self.emit(kind, **data)
             async with asyncio.timeout(timeout):
@@ -434,11 +443,46 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+            self.pending_confirms.pop(key, None)
 
     def resolve(self, key, value):
         future = self.pending.get(key)
         if future and not future.done():
             future.set_result(value)
+
+    def pairing_snapshot(self):
+        """Text-only status for paired phones: label, mode, tasks and pending confirmations."""
+        loop = asyncio.get_running_loop()
+        # Confirmations are answered on the Mac only: no id or approved endpoint leaves.
+        confirms = [
+            {
+                "summary": scrub_typed(info.get("summary", "")),
+                "expires_in": max(0, round(info.get("expires_at", 0.0) - loop.time())),
+            }
+            for info in self.pending_confirms.values()
+        ]
+        tasks = []
+        for t in self.tasks.list():
+            d = self.describe(t)
+            d["title"] = scrub_typed(d["title"])
+            d["notes"] = [scrub_typed(n) for n in d["notes"]]
+            tasks.append(d)
+        return {
+            "label": scrub_typed(self.status),
+            "mode": self.mode,
+            "tasks": tasks,
+            "confirmations": confirms,
+        }
+
+    async def emit_pairing(self, state):
+        await self.emit(
+            "pairing.updated",
+            on=bool(state.get("on")),
+            address=state.get("address"),
+            pair_url=state.get("pair_url"),
+            expires_in=state.get("expires_in"),
+            devices=state.get("devices") or [],
+        )
 
     def validate_mode(self, mode):
         if mode not in MODES or mode not in self.modes:
@@ -851,6 +895,11 @@ class Session:
                 await self.stop()
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
+                    # Esc twice also turns phone access off until the user turns it
+                    # back on on the Mac; a phone cannot start a new task after a stop.
+                    if self.pairing is not None:
+                        await self.pairing.stop_pairing()
+                        await self.pairing.broadcast_pairing()
             case "routines.set":
                 if "routines" not in self.capabilities:
                     raise ValueError("routines unavailable")
@@ -866,6 +915,30 @@ class Session:
                 await self.insert_answer(d.get("text"))
             case "draw.event":
                 self.draw_event(d)
+            case "pairing.start":
+                if not self.owner:
+                    raise ValueError("pairing requires the owner session")
+                if self.pairing is None:
+                    raise ValueError("pairing unavailable")
+                await self.pairing.start_pairing(self)
+                await self.pairing.broadcast_pairing()
+            case "pairing.stop":
+                if not self.owner:
+                    raise ValueError("pairing requires the owner session")
+                if self.pairing is None:
+                    raise ValueError("pairing unavailable")
+                await self.pairing.stop_pairing()
+                await self.pairing.broadcast_pairing()
+            case "pairing.revoke":
+                if not self.owner:
+                    raise ValueError("pairing requires the owner session")
+                device_id = d.get("device_id")
+                if not isinstance(device_id, str) or not 1 <= len(device_id) <= 64:
+                    raise ValueError("invalid device id")
+                if self.pairing is None:
+                    raise ValueError("pairing unavailable")
+                self.pairing.revoke_pairing(device_id)
+                await self.pairing.broadcast_pairing()
             case "live.start":
                 # The client already has a live.state with the reason; keep the
                 # session open so it can retry. Direct callers (bench) still get it.
