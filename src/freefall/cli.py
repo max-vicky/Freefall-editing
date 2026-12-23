@@ -1670,6 +1670,9 @@ def cmd_notes(args) -> int:
     except AppNotesError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    except OSError as exc:
+        print(f"error: cannot change app notes: {exc.strerror or exc}", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -1693,6 +1696,8 @@ def _notes_json(args, cfg, store) -> int:
                 store.clear()
     except AppNotesError as exc:
         out.update(ok=False, error=str(exc))
+    except OSError as exc:
+        out.update(ok=False, error=f"cannot change app notes: {exc.strerror or exc}")
     try:
         out["apps"] = store.all()  # what is stored now, also after a refused change
     except AppNotesError as exc:
