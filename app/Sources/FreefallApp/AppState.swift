@@ -1006,6 +1006,10 @@ final class AppState: ObservableObject {
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
         }
+        s.acceptsLiveCaption = { [weak self, weak s] in
+            guard let self, let s else { return false }
+            return self.session === s && self.live
+        }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
@@ -1341,6 +1345,7 @@ final class AppState: ObservableObject {
 
     func endLive(notify: Bool) {
         guard live else { return }
+        overlay.model.clearLiveCaption()
         live = false
         liveDetail = nil
         mic.stop()
