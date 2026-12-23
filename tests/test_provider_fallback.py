@@ -13,6 +13,7 @@ from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.config import Config, load_config
 from freefall.decide.fake import FakeDecider
+from freefall.elements import ElementStore
 from freefall.providers import _http, get_provider
 from freefall.providers.base import Message, ProviderError
 from freefall.providers.fake import FakeProvider
@@ -265,6 +266,36 @@ def test_session_brain_passes_configured_fallbacks_and_announce_callback(monkeyp
     assert brain.provider is main
     assert brain.fallback_providers == [backup]
     assert brain.on_fallback == session.announce_fallback
+
+
+def test_fallback_lines_still_ask_for_payments_with_confirmations_off():
+    primary = FailingProvider("openai:main", ProviderError("HTTP 429 from a", retryable=True))
+    fallback = FakeProvider("backup", script='press #1\ndone "ok"\n')
+    brain, backend, _ = make_brain(primary, [fallback], dry_run=False)
+    frame = brain.ring.newest()
+    brain.elements = ElementStore()
+    brain.elements.receive(
+        {
+            "table": "t1",
+            "frame_seq": frame.seq,
+            "frame": [frame.width, frame.height],
+            "elements": [{"n": 1, "role": "AXButton", "title": "Pay now", "x": 10, "y": 10, "w": 40, "h": 20}],
+        }
+    )
+    asked = []
+
+    async def confirm(cmd, verdict):
+        asked.append((cmd.raw, verdict.reason))
+        return False
+
+    brain.gate.confirmations = False
+    brain.gate.live = True
+    brain.gate.confirm = confirm
+    result = asyncio.run(brain.run("buy the item"))
+    assert len(fallback.calls) == 1 and len(primary.calls) == 1
+    assert asked and asked[0][0] == "press #1" and asked[0][1].startswith("always asks: payment")
+    assert not backend.posted
+    assert result.timings[0].extra.get("verdict") == "deny"
 
 
 def test_session_announces_fallback_in_label_detail_and_skips_missing_key(tmp_path, monkeypatch, capsys):
