@@ -224,6 +224,8 @@ def test_grid_denormalize_points_and_bounds():
         ("wait", {"seconds": 1.5}, ["wait 1500"]),
         ("wait", {"seconds": 99}, ["wait 10000"]),
         ("wait_5_seconds", {}, ["wait 5000"]),
+        ("open_app", {"app_name": "Safari"}, ['open "Safari"']),
+        ("navigate", {"url": "https://example.com"}, ['open "https://example.com"']),
     ],
 )
 def test_action_to_lines_supported_actions(action, args, expected):
@@ -238,10 +240,12 @@ def test_action_to_lines_supported_actions(action, args, expected):
     ("action", "args"),
     [
         ("take_screenshot", {"intent": "Refresh view"}),
-        ("navigate", {"url": "https://example.com"}),
+        ("navigate", {"url": "javascript:alert(1)"}),
+        ("navigate", {"url": ""}),
         ("go_back", {}),
         ("go_forward", {}),
-        ("open_app", {"app_name": "Safari"}),
+        ("open_app", {"app_name": "  "}),
+        ("open_app", {"app_name": "x" * 201}),
         ("list_apps", {}),
         ("long_press", {"x": 200, "y": 300, "seconds": 2}),
         ("completely_unknown_future_action", {"foo": "bar", "intent": "Try new thing"}),
