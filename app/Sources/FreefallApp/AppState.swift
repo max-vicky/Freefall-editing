@@ -14,6 +14,7 @@ struct Step: Identifiable, Codable, Equatable {
     var status: Status
     var ok = true
     var via = ""
+    var error: String? = nil
     var see: Double?, send: Double?, think: Double?, act: Double?, app: Double?, check: Double?
     var waitedMs: Double?  // confirmation wait inside Act
     var totalMs: Double { [see, send, think, act, app, check].compactMap { $0 }.reduce(0, +) }
@@ -1513,7 +1514,8 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
+        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed,
+                     ok: out.ok, via: out.via, error: out.error)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
@@ -1607,14 +1609,18 @@ enum HistoryStore {
 
 extension TaskRecord {
     /// What history.json keeps of this record: its steps' typed text as
-    /// lengths, the values those steps typed scrubbed from its notes (a done
-    /// summary may quote one), and a request that was itself typing (the
-    /// instant `type hello world`) as `type [typed 11 chars]`. Any other
-    /// title stays as asked: Replay runs it again.
+    /// lengths, the values those steps typed scrubbed from its step errors and
+    /// notes (a done summary may quote one), and a request that was itself
+    /// typing (the instant `type hello world`) as `type [typed 11 chars]`. Any
+    /// other title stays as asked: Replay runs it again.
     var persisted: TaskRecord {
         let typed = steps.compactMap(\.typedText)
         var r = self
-        r.steps = steps.map(\.persisted)
+        r.steps = steps.map { step in
+            var s = step.persisted
+            s.error = s.error.map { Self.scrub($0, values: typed) }
+            return s
+        }
         r.notes = notes.map { Self.scrub($0, values: typed) }
         if let value = Self.typedRequest(title), typed.contains(value) {
             r.title = "\(title.split(separator: " ", maxSplits: 1)[0]) \(Self.length(value))"
