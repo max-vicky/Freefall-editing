@@ -70,6 +70,23 @@ pub(crate) struct App {
     blurred: Mutex<Option<std::time::Instant>>,
 }
 
+/// Counts one start of the brain until it is dropped, a panic included: a
+/// count that never falls would hold every request back.
+struct Starting(Arc<App>);
+
+impl Starting {
+    fn new(app: &Arc<App>) -> Self {
+        app.starting.fetch_add(1, Ordering::SeqCst);
+        Starting(app.clone())
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        self.0.starting.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl App {
     /// The chosen model has what it needs: its key (saved here, or in the
     /// environment the brain inherits), or it needs none. A brain the user
@@ -191,6 +208,8 @@ fn apply_overlay_windows(app: &AppHandle, m: &OverlayModel) {
 
 #[derive(serde::Serialize)]
 struct Boot {
+    /// A task of this run is `<run>-<id>` in History.
+    run: u64,
     lang: &'static str,
     fake: bool,
     modes: Vec<&'static str>,
@@ -215,6 +234,7 @@ fn boot(app: State<'_, Arc<App>>, locale: Option<String>) -> Boot {
     };
     Boot {
         lang: lang.code(),
+        run: app.history.run(),
         fake: app.fake,
         modes: MODES.iter().map(|m| m.as_str()).collect(),
         // Drive is listed always; it is locked until the user allows it in Settings.
@@ -298,9 +318,13 @@ fn list_tasks(app: State<'_, Arc<App>>) -> Vec<TaskInfo> {
 #[tauri::command]
 async fn brain_status(app: State<'_, Arc<App>>, retry: bool) -> Result<BrainStatus, ()> {
     let app = app.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || ensure_brain(&app, retry))
-        .await
-        .map_err(|_| ())
+    let starting = retry.then(|| Starting::new(&app));
+    tauri::async_runtime::spawn_blocking(move || {
+        let _starting = starting;
+        ensure_brain(&app, retry)
+    })
+    .await
+    .map_err(|_| ())
 }
 
 /// Names only: whether each key is set. A stored key is never sent back.
@@ -349,13 +373,13 @@ pub(crate) fn resource_dir() -> Option<std::path::PathBuf> {
 /// Stop the brain this app started and start it again with the keys and
 /// settings of now, in the background. Requests wait for it (`ask`).
 pub(crate) fn restart_brain(handle: &AppHandle, app: &Arc<App>) {
-    app.starting.fetch_add(1, Ordering::SeqCst);
+    let starting = Starting::new(app);
     let _ = handle.emit_to(POPOVER, "brain-status", BrainStatus::Checking);
     let (handle, app) = (handle.clone(), app.clone());
     std::thread::spawn(move || {
         app.brain.lock().unwrap().shutdown();
         let status = ensure_brain(&app, true);
-        app.starting.fetch_sub(1, Ordering::SeqCst);
+        drop(starting);
         // A newer restart reports for this one.
         if !app.brain_starting() {
             let _ = handle.emit_to(POPOVER, "brain-status", status);
@@ -430,7 +454,7 @@ fn normal_window(w: &tauri::WebviewWindow) {
     }
 }
 
-fn show_popover(app: &AppHandle) {
+pub(crate) fn show_popover(app: &AppHandle) {
     match app.get_webview_window(POPOVER) {
         Some(w) => {
             let _ = w.unminimize();
@@ -587,7 +611,7 @@ fn main() {
                 hotkey: Mutex::new(HotkeySupport::Global),
                 cancel_install: Mutex::new(None),
                 flow: Mutex::new(None),
-                starting: AtomicUsize::new(1),
+                starting: AtomicUsize::new(0),
                 foreign_brain: AtomicBool::new(false),
                 blurred: Mutex::new(None),
             });
@@ -668,9 +692,10 @@ fn main() {
             // Start the brain in the background; the UI shows "checking" until then.
             let bg = state.clone();
             let notify = handle.clone();
+            let starting = Starting::new(&state);
             std::thread::spawn(move || {
                 let status = ensure_brain(&bg, true);
-                bg.starting.fetch_sub(1, Ordering::SeqCst);
+                drop(starting);
                 let _ = notify.emit_to(POPOVER, "brain-status", status);
             });
             // Open the popover on launch so starting from the Start menu or

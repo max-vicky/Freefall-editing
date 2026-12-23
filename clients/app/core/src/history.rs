@@ -108,6 +108,11 @@ impl History {
         }
     }
 
+    /// This run's part of every uid: a task's uid is `<run>-<task id>`.
+    pub fn run(&self) -> u64 {
+        self.run_ms
+    }
+
     /// Newest first.
     pub fn list(&self) -> Vec<Entry> {
         let mut v = self.entries.lock().unwrap().clone();

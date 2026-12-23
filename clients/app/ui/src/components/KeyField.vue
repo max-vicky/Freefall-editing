@@ -1,0 +1,96 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import type { Api } from '../api'
+import { format, t } from '../i18n'
+import { bare, keyTypo } from '../providers'
+import type { KeyVerdict, Provider } from '../types'
+
+// One key field, for the chosen provider. The provider is asked whether the key
+// works before it is saved. A typed key lives here only until then; a stored
+// key is never read back.
+const props = defineProps<{
+  api: Pick<Api, 'keySet' | 'keyCheck' | 'openKeyPage'>
+  provider: Provider
+  saved: boolean
+  /** The words of a button beside the field; without it the page has its own and acts on `submit`. */
+  button?: string
+}>()
+const emit = defineEmits<{ saved: [KeyVerdict]; submit: [force: boolean] }>()
+const value = ref('')
+const busy = ref(false)
+const problem = ref('')
+const canForce = ref(false)
+const field = ref<HTMLInputElement>()
+const label = computed(() => format('key.label', { name: props.provider.name }))
+
+watch(() => props.provider.id, () => { value.value = ''; problem.value = ''; canForce.value = false })
+watch(value, () => { problem.value = ''; canForce.value = false })
+
+const submit = (force = false) => (props.button ? void save(force) : emit('submit', force))
+function stop(message: string) {
+  problem.value = message
+  field.value?.focus()
+}
+/** True when the key is stored. `force` keeps one the provider could not be asked about. */
+async function save(force = false): Promise<boolean> {
+  const p = props.provider
+  if (busy.value || !p.key_account) return false
+  const typo = keyTypo(value.value)
+  if (typo) {
+    stop(format('key.' + typo, { name: p.name }))
+    return false
+  }
+  const key = value.value.trim()
+  busy.value = true
+  problem.value = ''
+  canForce.value = false
+  let verdict: KeyVerdict = 'unreachable'
+  try {
+    if (!force) {
+      try {
+        verdict = await props.api.keyCheck(p.key_account, key)
+      } catch {
+        verdict = 'unreachable'
+      }
+      if (props.provider.id !== p.id) return false
+      if (verdict === 'refused') {
+        stop(format('key.refused', { name: p.name }))
+        return false
+      }
+      if (verdict === 'unreachable') {
+        canForce.value = true
+        stop(format('key.unreachable', { name: p.name }))
+        return false
+      }
+    }
+    await props.api.keySet(p.key_account, key)
+    value.value = ''
+    emit('saved', verdict)
+    return true
+  } catch (e) {
+    stop(format('key.not_saved', { why: String(e) }))
+    return false
+  } finally {
+    busy.value = false
+  }
+}
+defineExpose({ save, busy, filled: computed(() => !!value.value.trim()), focus: () => field.value?.focus() })
+</script>
+
+<template>
+  <div class="key">
+    <label class="lb" for="key">{{ label }}</label>
+    <div class="rowf">
+      <input
+        id="key" ref="field" v-model="value" class="in" type="password" autocomplete="off" spellcheck="false" :disabled="busy"
+        :placeholder="saved ? t('key.replace') : t('key.paste')" :aria-invalid="!!problem" aria-describedby="key-problem" @keydown.enter.prevent="submit()"
+      />
+      <button v-if="button" type="button" class="btn" :class="{ pri: !saved }" data-testid="key-save" :disabled="busy" @click="save()">{{ busy ? t('key.checking') : button }}</button>
+    </div>
+    <p id="key-problem" class="err" role="alert" :hidden="!problem">{{ problem }}</p>
+    <button v-if="canForce" type="button" class="btn gap-tm" data-testid="key-force" @click="submit(true)">{{ t('key.save_anyway') }}</button>
+    <p v-if="provider.key_page" class="mute sm gap-ts">
+      {{ t('key.create') }} <button type="button" class="link" data-testid="key-page" @click="api.openKeyPage(provider.id)">{{ bare(provider.key_page) }}</button>
+    </p>
+  </div>
+</template>

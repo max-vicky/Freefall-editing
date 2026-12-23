@@ -1,276 +1,157 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { nextTick, ref, useTemplateRef } from 'vue'
 import type { Api } from '../api'
-import { comboFromEvent } from '../shortcut'
-import { format, setLang, t } from '../i18n'
-import type { ChatgptSignIn, NotesAnswer, SettingsView, SpeechProgress, SpeechStatus } from '../types'
-import KeysPanel from './KeysPanel.vue'
+import { format, langFromLocale, setLang, t } from '../i18n'
+import type { SettingsTab, SettingsView } from '../types'
+import Icon from './Icon.vue'
+import ModelSettings from './ModelSettings.vue'
+import NotesPanel from './NotesPanel.vue'
+import SelectMenu from './SelectMenu.vue'
+import ShareFacts from './ShareFacts.vue'
+import SwitchRow from './SwitchRow.vue'
+import TitleBar from './TitleBar.vue'
+import VoiceSettings from './VoiceSettings.vue'
 
-type SettingsApi = Pick<
-  Api,
-  | 'settingsSet' | 'keyStatus' | 'keySet' | 'keyRemove' | 'chatgptCheck' | 'speechStatus' | 'speechInstall'
-  | 'speechCancel' | 'speechRemove' | 'onSpeech' | 'notes' | 'historyClear' | 'updateCheck'
->
-const props = defineProps<{ api: SettingsApi; view: SettingsView }>()
-const emit = defineEmits<{ changed: [SettingsView]; share: []; restartOnboarding: [] }>()
+// One section at a time. Every control saves by itself; only a failure is said.
+const props = defineProps<{ api: Api; view: SettingsView }>()
+const tab = defineModel<SettingsTab>('tab', { required: true })
+const emit = defineEmits<{ changed: [SettingsView]; back: []; history: []; setup: [] }>()
 
-const s = computed(() => props.view.settings)
-const message = ref('')
-const recording = ref(false)
-const chatgpt = ref<ChatgptSignIn | null>(null)
-const speech = ref<SpeechStatus | null>(null)
-const progress = reactive<Record<string, number>>({})
-const speechError = ref('')
-const notes = ref<NotesAnswer | null>(null)
-const noteApp = ref('')
-const noteText = ref('')
-const notesError = ref('')
-const update = ref('')
+const TABS = [
+  { id: 'model', icon: 'cpu' },
+  { id: 'voice', icon: 'mic' },
+  { id: 'control', icon: 'mouse-pointer-2' },
+  { id: 'privacy', icon: 'shield-check' },
+  { id: 'general', icon: 'sliders-horizontal' },
+] as const
+const LAYOUTS = ['one-box', 'conversation'] as const
+const problem = ref('')
+const said = ref('')
 const askDrive = ref(false)
-let stopSpeech: (() => void) | undefined
+const update = ref('')
+const strip = useTemplateRef<HTMLElement>('strip')
 
+function changed(v: SettingsView) {
+  problem.value = ''
+  emit('changed', v)
+}
+const failed = (why: string) => (problem.value = format('settings.failed', { why }))
 async function set(patch: Record<string, unknown>) {
+  said.value = ''
   try {
-    emit('changed', await props.api.settingsSet(patch))
-    message.value = t('settings.saved')
-    if ('language' in patch) setLang((patch.language as 'en' | 'nl') || (navigator.language.startsWith('nl') ? 'nl' : 'en'))
+    changed(await props.api.settingsSet(patch))
+    if ('language' in patch) setLang((patch.language as 'en' | 'nl') || langFromLocale(navigator.language))
+    said.value = t('settings.saved')
   } catch (e) {
-    message.value = `${t('settings.error')}: ${String(e)}`
+    failed(String(e))
   }
 }
-
-async function setDrive(on: boolean) {
+function show(id: SettingsTab) {
   askDrive.value = false
-  await set({ drive_consent: on })
+  problem.value = ''
+  tab.value = id
 }
-
-async function pickProvider(id: string) {
-  if (id === 'chatgpt') {
-    chatgpt.value = await props.api.chatgptCheck()
-    if (chatgpt.value !== 'chatgpt') return // only with a ChatGPT sign-in
-  }
-  await set({ provider: id, model: '' })
-}
-async function checkCodex() {
-  chatgpt.value = await props.api.chatgptCheck()
-}
-
-// Shortcut recorder: the next key combination becomes the talk shortcut.
-function onKey(e: KeyboardEvent) {
-  if (!recording.value) return
+function arrows(e: KeyboardEvent) {
+  const at = TABS.findIndex((x) => x.id === tab.value)
+  const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: TABS.length - 1 }[e.key]
+  if (to === undefined) return
   e.preventDefault()
-  if (e.key === 'Escape') {
-    recording.value = false
-    return
-  }
-  const combo = comboFromEvent(e)
-  if (!combo) return
-  recording.value = false
-  void set({ talk_shortcut: combo })
+  show(TABS[(to + TABS.length) % TABS.length]!.id)
+  void nextTick(() => strip.value?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus())
 }
-
-async function refreshSpeech() {
-  try {
-    speech.value = await props.api.speechStatus()
-  } catch (e) {
-    speechError.value = String(e)
-  }
+function drive(on: boolean) {
+  // Turning it on is asked twice; turning it off is one press.
+  if (on) askDrive.value = !askDrive.value
+  else void set({ drive_consent: false })
 }
-async function download(model: string) {
-  speechError.value = ''
-  progress[model] = 0
-  try {
-    await props.api.speechInstall(model)
-  } catch (e) {
-    delete progress[model]
-    speechError.value = String(e)
-  }
-}
-function onSpeech(p: SpeechProgress) {
-  if (p.state === 'progress') progress[p.model] = p.fraction
-  else {
-    delete progress[p.model]
-    if (p.state === 'error') speechError.value = p.detail
-    void refreshSpeech()
-  }
-}
-const ready = (m: string) => speech.value?.models.some(([id, ok]) => id === m && ok) ?? false
-const sttMode = computed({
-  get: () => (s.value.stt === '' ? 'default' : s.value.stt === 'whisper-local' ? 'whisper' : 'model'),
-  set: (v: string) => {
-    if (v === 'default') void set({ stt: '' })
-    else if (v === 'whisper') void set({ stt: 'whisper-local' })
-    else void set({ stt: props.view.speech_models.find(ready) ?? '' })
-  },
-})
-
-async function loadNotes() {
-  try {
-    notes.value = await props.api.notes('list')
-  } catch (e) {
-    notesError.value = String(e)
-  }
-}
-async function addNote() {
-  notesError.value = ''
-  try {
-    const a = await props.api.notes('add', noteApp.value, noteText.value)
-    notes.value = a
-    if (!a.ok) notesError.value = a.error ?? ''
-    else noteText.value = ''
-  } catch (e) {
-    notesError.value = String(e)
-  }
-}
-async function removeNotes(app: string) {
-  notes.value = await props.api.notes('remove', app)
+function allowDrive() {
+  askDrive.value = false
+  void set({ drive_consent: true })
 }
 async function checkUpdate() {
   update.value = t('update.checking')
   try {
     const r = await props.api.updateCheck()
-    update.value =
-      r.status === 'available' ? format('update.available', { v: r.version ?? '' }) : r.status === 'error' ? t('update.error') : t('update.up_to_date')
+    update.value = r.status === 'available' ? format('update.available', { v: r.version ?? '' }) : t(r.status === 'error' ? 'update.error' : 'update.up_to_date')
   } catch {
     update.value = t('update.error')
   }
 }
-async function clearHistory() {
-  await props.api.historyClear()
-  message.value = t('privacy.history_cleared')
-}
-
-onMounted(async () => {
-  window.addEventListener('keydown', onKey, true)
-  stopSpeech = await props.api.onSpeech(onSpeech)
-  void refreshSpeech()
-  void loadNotes()
-})
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKey, true)
-  stopSpeech?.()
-})
 </script>
 
 <template>
-  <section class="settings" data-testid="settings">
-    <p v-if="message" class="muted" role="status" data-testid="settings-message">{{ message }}</p>
+  <TitleBar :api="api" back :title="t('nav.settings')" @back="emit('back')" />
+  <nav ref="strip" class="tabs" role="tablist" :aria-label="t('nav.settings')" @keydown="arrows">
+    <button
+      v-for="x in TABS" :id="'tab-' + x.id" :key="x.id" type="button" role="tab" :data-tab="x.id" :aria-selected="tab === x.id" aria-controls="pane"
+      :tabindex="tab === x.id ? 0 : -1" @click="show(x.id)"
+    ><Icon :name="x.icon" :size="20" />{{ t('settings.' + x.id) }}</button>
+  </nav>
+  <div id="pane" :key="tab" class="body setb" data-testid="settings" role="tabpanel" :aria-labelledby="'tab-' + tab">
+    <div class="col">
+      <ModelSettings v-if="tab === 'model'" :api="api" :view="view" @changed="changed" @failed="failed" />
+      <VoiceSettings v-else-if="tab === 'voice'" :api="api" :view="view" @set="set" />
 
-    <h2>{{ t('settings.models') }}</h2>
-    <label for="provider">{{ t('models.provider') }}</label>
-    <select id="provider" :value="s.provider" @change="pickProvider(($event.target as HTMLSelectElement).value)">
-      <option v-for="p in view.providers" :key="p.id" :value="p.id">{{ p.name }}</option>
-    </select>
-    <p class="muted">{{ t('provider.' + s.provider + '.hint') }}</p>
-    <label for="model">{{ t('models.model') }}</label>
-    <input id="model" type="text" :value="s.model" maxlength="100" @change="set({ model: ($event.target as HTMLInputElement).value })" />
-    <p v-if="s.provider === 'demo'" class="muted">{{ t('models.demo.notice') }}</p>
-    <div v-if="view.providers.find((p) => p.id === s.provider)?.key_account">
-      <KeysPanel :api="api" />
+      <template v-else-if="tab === 'control'">
+        <div class="grp panel" data-testid="drive">
+          <SwitchRow data-testid="drive-switch" :on="view.settings.drive_consent" :label="t('drive.allow')" :hint="t('drive.explain')" @toggle="drive" />
+          <div v-if="askDrive" class="opt ask2">
+            <span class="grow">{{ t('drive.ask') }}</span>
+            <button type="button" class="btn pri" data-testid="drive-allow" @click="allowDrive">{{ t('drive.yes') }}</button>
+            <button type="button" class="btn" data-testid="drive-cancel" @click="askDrive = false">{{ t('drive.cancel') }}</button>
+          </div>
+        </div>
+        <ul class="mute sm dots">
+          <li>{{ t('drive.takeover') }}</li>
+          <li>{{ t('drive.confirm') }}</li>
+          <li>{{ t('drive.revoke') }}</li>
+        </ul>
+        <h2 class="grph">{{ t('settings.brain') }}</h2>
+        <div class="grp panel">
+          <SwitchRow data-testid="brain-auto" :on="view.settings.auto_start_brain" :label="t('brain.auto')" :hint="t('brain.auto.hint')" @toggle="(v) => set({ auto_start_brain: v })" />
+        </div>
+      </template>
+
+      <template v-else-if="tab === 'privacy'">
+        <h2 class="grph">{{ t('share.title') }}</h2>
+        <ShareFacts :view="view" flat />
+        <h2 class="grph">{{ t('privacy.notes') }}</h2>
+        <p class="mute sm">{{ t('privacy.notes.hint') }}</p>
+        <NotesPanel :api="api" />
+        <h2 class="grph">{{ t('history.title') }}</h2>
+        <p class="mute sm">{{ t('privacy.history.hint') }}</p>
+        <button type="button" class="btn gap-tm" data-testid="open-history" @click="emit('history')">{{ t('privacy.history') }}</button>
+      </template>
+
+      <template v-else>
+        <div class="fld">
+          <span id="layout" class="lb">{{ t('layout.title') }}</span>
+          <div class="grp panel" role="radiogroup" aria-labelledby="layout">
+            <label v-for="l in LAYOUTS" :key="l" class="opt" :data-layout="l">
+              <input class="sr" type="radio" name="layout" :value="l" :checked="view.settings.home_layout === l" @change="set({ home_layout: l })" />
+              <span class="grow">{{ t('layout.' + l) }}<small>{{ t(`layout.${l}.hint`) }}</small></span><span class="rd"></span>
+            </label>
+          </div>
+        </div>
+        <div class="fld">
+          <span class="lb">{{ t('general.language') }}</span>
+          <SelectMenu
+            data-testid="ui-language" :name="t('general.language')" :model-value="view.settings.language"
+            :options="[{ id: '', label: t('general.language.os') }, { id: 'en', label: 'English' }, { id: 'nl', label: 'Nederlands' }]" @update:model-value="(v) => set({ language: v })"
+          />
+        </div>
+        <div class="grp panel">
+          <SwitchRow data-testid="login" :on="view.settings.launch_at_login" :label="t('general.login')" @toggle="(v) => set({ launch_at_login: v })" />
+          <SwitchRow data-testid="update-daily" :on="view.settings.update_daily" :label="t('general.update_daily')" @toggle="(v) => set({ update_daily: v })" />
+        </div>
+        <div class="fld rowf wraps">
+          <button type="button" class="btn" data-testid="update-now" @click="checkUpdate">{{ t('general.update_now') }}</button>
+          <span class="mute sm" role="status" data-testid="update-status">{{ update }}</span>
+        </div>
+        <div class="fld"><button type="button" class="btn" data-testid="setup-again" @click="emit('setup')">{{ t('general.onboarding') }}</button></div>
+      </template>
     </div>
-    <div v-if="s.provider === 'chatgpt' || chatgpt">
-      <p class="muted">{{ t('chatgpt.explainer') }}</p>
-      <button type="button" @click="checkCodex">{{ t('models.chatgpt.check') }}</button>
-      <p v-if="chatgpt" data-testid="chatgpt-status">{{ t('chatgpt.' + chatgpt) }}</p>
-    </div>
-
-    <h2>{{ t('settings.voice') }}</h2>
-    <label>{{ t('voice.talk_key') }}</label>
-    <div class="row2">
-      <code data-testid="talk-key">{{ view.talk_display }}</code>
-      <button type="button" data-testid="record" @click="recording = !recording">
-        {{ recording ? t('voice.recording') : t('voice.record') }}
-      </button>
-      <button type="button" @click="set({ talk_shortcut: view.default_talk })">{{ t('voice.reset') }}</button>
-    </div>
-    <p v-if="view.layouts > 1" class="muted">{{ t('voice.layouts') }}</p>
-    <label class="check"><input type="checkbox" :checked="s.voice_on" @change="set({ voice_on: ($event.target as HTMLInputElement).checked })" /> {{ t('voice.speak') }}</label>
-    <p class="muted">{{ t('voice.speak.hint') }}</p>
-    <label v-if="s.voice_on" for="rate">{{ t('voice.rate') }}</label>
-    <input v-if="s.voice_on" id="rate" type="range" min="0.1" max="1" step="0.05" :value="s.voice_rate" @change="set({ voice_rate: Number(($event.target as HTMLInputElement).value) })" />
-    <p class="muted">{{ format('voice.mic', { name: view.mic }) }}</p>
-
-    <h3>{{ t('stt.title') }}</h3>
-    <div class="radios" role="radiogroup">
-      <label><input type="radio" name="stt" value="default" :checked="sttMode === 'default'" @change="sttMode = 'default'" /> {{ t('stt.default') }}</label>
-      <label><input type="radio" name="stt" value="model" :checked="sttMode === 'model'" @change="sttMode = 'model'" /> {{ t('stt.local_model') }}</label>
-      <label><input type="radio" name="stt" value="whisper" :checked="sttMode === 'whisper'" @change="sttMode = 'whisper'" /> {{ t('stt.whisper') }}</label>
-    </div>
-    <p class="muted" data-testid="stt-note">{{ view.voice_local ? t('stt.local.note') : t('stt.cloud.note') }}</p>
-    <label for="lang">{{ t('stt.language') }}</label>
-    <select id="lang" :value="s.stt_language" @change="set({ stt_language: ($event.target as HTMLSelectElement).value })">
-      <option v-for="c in view.stt_languages" :key="c" :value="c">{{ c === '' ? t('stt.language.auto') : c }}</option>
-    </select>
-    <h4>{{ t('stt.models') }}</h4>
-    <p v-if="speech?.runtime.state === 'needs-runtime'" class="muted">{{ t('stt.needs_runtime') }}</p>
-    <p v-if="speech?.runtime.state === 'unavailable'" class="muted">{{ t('stt.unavailable') }}</p>
-    <ul v-if="speech && speech.runtime.state !== 'unavailable'" class="models" data-testid="speech-models">
-      <li v-for="[id] in speech.models" :key="id" :data-model="id">
-        <span>{{ id }}</span>
-        <span v-if="id in progress">{{ format('stt.progress', { p: Math.round(progress[id]! * 100) }) }}</span>
-        <span v-else>{{ ready(id) ? t('stt.ready') : t('stt.missing') }}</span>
-        <button v-if="id in progress" type="button" data-action="cancel" @click="api.speechCancel()">{{ t('stt.cancel') }}</button>
-        <button v-else-if="!ready(id)" type="button" data-action="download" @click="download(id)">{{ t('stt.download') }}</button>
-        <template v-else>
-          <button type="button" data-action="use" :disabled="s.stt === id" @click="set({ stt: id })">{{ t('stt.use') }}</button>
-          <button type="button" data-action="remove" @click="api.speechRemove(id).then(refreshSpeech)">{{ t('stt.remove') }}</button>
-        </template>
-      </li>
-    </ul>
-    <p v-if="speechError" class="error"><small>{{ speechError }}</small></p>
-    <p class="muted">{{ t('stt.restart') }}</p>
-
-    <h2>{{ t('drive.title') }}</h2>
-    <section class="drive" data-testid="drive">
-      <p>{{ t('drive.explain') }}</p>
-      <p>{{ t('drive.takeover') }}</p>
-      <p class="muted">{{ t('drive.confirm') }}</p>
-      <p data-testid="drive-state">{{ s.drive_consent ? t('drive.on') : t('drive.off') }}</p>
-      <button v-if="s.drive_consent" type="button" data-testid="drive-revoke" @click="setDrive(false)">{{ t('drive.revoke') }}</button>
-      <button v-else-if="!askDrive" type="button" data-testid="drive-ask" @click="askDrive = true">{{ t('drive.ask') }}</button>
-      <div v-else class="row2">
-        <button type="button" data-testid="drive-allow" @click="setDrive(true)">{{ t('drive.allow') }}</button>
-        <button type="button" data-testid="drive-cancel" @click="askDrive = false">{{ t('drive.cancel') }}</button>
-      </div>
-    </section>
-
-    <h2>{{ t('settings.brain') }}</h2>
-    <label class="check"><input type="checkbox" :checked="s.auto_start_brain" @change="set({ auto_start_brain: ($event.target as HTMLInputElement).checked })" /> {{ t('brain.auto') }}</label>
-    <p class="muted">{{ t('brain.auto.hint') }}</p>
-
-    <h2>{{ t('settings.privacy') }}</h2>
-    <button type="button" @click="emit('share')">{{ t('privacy.disclosure') }}</button>
-    <h3>{{ t('privacy.notes') }}</h3>
-    <p class="muted">{{ t('privacy.notes.hint') }}</p>
-    <ul v-if="notes && Object.keys(notes.apps).length" class="notes" data-testid="notes">
-      <li v-for="(lines, app) in notes.apps" :key="app">
-        <strong>{{ app }}</strong>
-        <span v-for="l in lines" :key="l" class="muted"> {{ l }}</span>
-        <button type="button" @click="removeNotes(String(app))">{{ t('privacy.notes.remove') }}</button>
-      </li>
-    </ul>
-    <p v-else class="muted">{{ t('privacy.notes.none') }}</p>
-    <div class="row2">
-      <input v-model="noteApp" type="text" maxlength="80" :placeholder="t('privacy.notes.app')" :aria-label="t('privacy.notes.app')" />
-      <input v-model="noteText" type="text" maxlength="200" :placeholder="t('privacy.notes.note')" :aria-label="t('privacy.notes.note')" />
-      <button type="button" data-testid="note-add" :disabled="!noteApp.trim() || !noteText.trim()" @click="addNote">{{ t('privacy.notes.add') }}</button>
-    </div>
-    <p v-if="notesError" class="error"><small>{{ notesError }}</small></p>
-    <button type="button" class="danger" @click="clearHistory">{{ t('privacy.history_clear') }}</button>
-
-    <h2>{{ t('settings.general') }}</h2>
-    <label for="ui-lang">{{ t('general.language') }}</label>
-    <select id="ui-lang" :value="s.language" @change="set({ language: ($event.target as HTMLSelectElement).value })">
-      <option value="">{{ t('general.language.os') }}</option>
-      <option value="en">English</option>
-      <option value="nl">Nederlands</option>
-    </select>
-    <label class="check"><input type="checkbox" :checked="s.launch_at_login" @change="set({ launch_at_login: ($event.target as HTMLInputElement).checked })" /> {{ t('general.login') }}</label>
-    <label class="check"><input type="checkbox" :checked="s.update_daily" @change="set({ update_daily: ($event.target as HTMLInputElement).checked })" /> {{ t('general.update_daily') }}</label>
-    <div class="row2">
-      <button type="button" @click="checkUpdate">{{ t('general.update_now') }}</button>
-      <span class="muted" data-testid="update-status">{{ update }}</span>
-    </div>
-    <button type="button" @click="emit('restartOnboarding')">{{ t('general.onboarding') }}</button>
-  </section>
+  </div>
+  <p class="sr" role="status" data-testid="settings-said">{{ said }}</p>
+  <footer v-if="problem" class="foot" data-testid="settings-problem"><div class="col"><p class="err" role="alert">{{ problem }}</p></div></footer>
 </template>

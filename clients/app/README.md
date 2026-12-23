@@ -14,8 +14,10 @@ clients/app/
 ## What it does
 
 - Tray / menu-bar item (Open, Quit; left click toggles the popover).
-- Popover: ask field, mode switch (dry-run, background, guide; drive is shown but locked), task list with
-  Stop, brain status line with "check again", a keys panel, a privacy note.
+- Popover: one request box with the microphone, the mode (dry-run, background, guide; drive is shown and leads
+  to its setting while it is off) and the scope (whole screen or one app), and the last task under it. Settings,
+  General, Home layout switches to a conversation, with the box at the bottom. What stops a request (no key, no
+  brain, nothing accepted yet) replaces the box with the one control that fixes it; a working brain is not shown.
 - Brain launcher: when nothing answers on the brain URL (default `ws://127.0.0.1:8765/v1/session`,
   override with `FREEFALL_BRAIN_URL`, loopback only), it starts the brain Python and stops it on quit.
   Python is found in the Windows MSI layout (`brain\python\python.exe`), the AppImage layout
@@ -79,7 +81,7 @@ headless binaries set none of it and behave as before.
   approves itself. Esc twice (the core's stop) denies open confirmations and clears the overlay.
 - Esc twice: the real backends' monitors (XInput2 on X11, the portal shortcut on Wayland, hooks on Windows)
   are passed to the session as before; Stop in the popover injects the same event.
-- Private mode: Scope picker in the popover (whole screen, or one app from the running list). The list comes
+- Private mode: the scope menu in the request box (whole screen, or one app from the running list, with a filter). The list comes
   from X11 on Linux (needs X11 or XWayland; on Wayland the portal chooses the window) and from the window list
   on Windows (unverified). Background mode requires an app.
 - Drawings are kept off password fields in Private mode (the tree is read only there); a full-screen run cannot
@@ -89,11 +91,11 @@ headless binaries set none of it and behave as before.
 
 ## Phase 3: voice
 
-- Push to talk: the popover's Talk button (hold) and a global shortcut (default Ctrl+Space; Ctrl+Shift+Space
+- Push to talk: the microphone in the request box (hold) and a global shortcut (default Ctrl+Space; Ctrl+Shift+Space
   when several keyboard layouts are set, read from `setxkbmap` on Linux). The shortcut is registered from Rust
   with `tauri-plugin-global-shortcut` (press and release); no webview can register or listen to shortcuts.
   Recorder in Settings; the backend validates it (one key, at least one modifier, no system combinations).
-- Wayland: no global shortcut. The UI says so and the Talk button is the way to talk. The GlobalShortcuts
+- Wayland: no global shortcut. The UI says so and the microphone in the box is the way to talk. The GlobalShortcuts
   portal is not used yet.
 - Microphone behind a `Microphone` trait: a fake, a synthetic tone (`--fake`), `pw-record`/`arecord` on
   Linux (already 24 kHz mono PCM16), cpal (WASAPI) on Windows. It is opened on press and closed on release, and
@@ -111,14 +113,15 @@ headless binaries set none of it and behave as before.
 
 ## Phase 4: onboarding and settings
 
-- Onboarding, ported from `Onboarding.swift` as a tested state machine: Agent, What is sent, Permissions,
-  Voice, Practice, Done (upstream has the first five; Done is added as the sixth page). The disclosure and the
-  permissions page cannot be skipped; nothing is sent before the disclosure covers everyone who would receive
-  data (the backend refuses requests and the talk key until then, and the UI opens "What is sent"). The page
-  left on is saved and resumes. A permissions page that is all in order is passed over.
-- Agent page: provider cards, key paste into the credential store (never shown again), "Use my ChatGPT plan"
+- Onboarding, a tested state machine with three steps: Agent, What is sent, Ready. The disclosure cannot be
+  skipped; nothing is sent before it covers everyone who would receive data (the backend refuses requests and the
+  talk key until then, and the UI shows "What is sent"). "Set up later" on the first step leaves setup; the home
+  page then asks for what is missing. The page left on is saved and resumes.
+- Agent page: provider menu, key paste into the credential store (never shown again), "Use my ChatGPT plan"
   (runs `codex login status` from trusted folders only and keeps one category), the Demo model (dry run or
-  Guide only), and a practice dry run on the Practice page.
+  Guide only). A key is checked with its provider before it is saved: a refused key is not saved, and one that
+  could not be checked is saved only when the user says so.
+- Ready page: what this computer still needs, and a first dry run, offered only when a model can answer.
 - Permissions per OS: Linux checks the display, the portal (Wayland), AT-SPI, a tray host and a recorder;
   Windows has nothing to grant except the microphone and says the elevated-window Esc limit.
 - Settings: models, voice, brain (start automatically), privacy (per-app notes through the brain's
@@ -191,10 +194,10 @@ has run on GitHub. Tauri's own bundler downloads its tools (WiX, NSIS, linuxdepl
 |---|---|
 | `freefall-client-core` incl. draw, UI events, confirmations, audio | ran and passed on Linux |
 | `freefall-app-core`: 90 unit tests, 11 integration tests against the real brain (fake model), a scripted brain and its own tools | ran and passed on Linux |
-| UI: Vitest (68 tests, both languages), `vue-tsc`, `vite build` | ran and passed |
+| UI: Vitest (118 tests, both languages), `vue-tsc`, `vite build` | ran and passed |
 | Drive: consent and owner proof against the real brain and a stand-in; X11 Drive e2e (XTest, GTK fixture, takeover, Esc twice) under Xvfb | ran and passed (`clients/linux/scripts/e2e.sh`) |
 | Packaging: deb and rpm built, deb extracted and run under Xvfb; SHA256SUMS; actionlint and workflow policy | ran |
-| Tauri shell on Linux under Xvfb (no window manager, no compositor): popover, IPC, CSP, capabilities, overlay, pill, onboarding walk-through with the Demo model, history, settings, speech-model list from the real brain, shortcut recorder, Talk button and Ctrl+Space (tone microphone) through the real brain to a finished task | ran; screenshots in the session notes |
+| Tauri shell on Linux under Xvfb (no window manager, no compositor): popover, IPC, CSP, capabilities, overlay, pill, onboarding walk-through with the Demo model, history, settings (before the redesign of the popover), speech-model list from the real brain, shortcut recorder, Talk button and Ctrl+Space (tone microphone) through the real brain to a finished task | ran; screenshots in the session notes |
 | Real microphone capture (`pw-record`) | the program path is tested with a stand-in; the real microphone was not used in tests |
 | Spoken replies with a real speech engine | not run (a fake speaker and a script stand-in were tested) |
 | Tray icon | created without error; not seen (no tray host under Xvfb) |
@@ -214,14 +217,14 @@ Try the overlay by hand: `python clients/app/scripts/scripted_brain.py` (prints 
 ## Limits
 
 - Add `--features custom-protocol` when building the shell by hand to embed the UI (`tauri build` does it).
-- Drive mode is refused by the bridge (and locked in the UI) until the consent flow exists (roadmap phase 5).
+- Drive mode is refused by the bridge (and locked in the UI) until it is allowed in Settings, Control.
 - No auto-update install, signing or packaging yet (later phases).
 - `--fake` ignores the OS credential store, settings file and history file (everything is in memory).
 - GNOME needs the AppIndicator extension for a tray icon; Wayland has no free-positioned popover, so the
   popover opens where the compositor puts it.
 - The popover hides on focus loss and close; only the tray Quit exits.
 - `keyring` uses the pure-Rust Secret Service backend (zbus 4 beside the Linux client's zbus 5); needs a
-  running Secret Service (GNOME Keyring or KWallet). Without one the key panel shows the error and the
+  running Secret Service (GNOME Keyring or KWallet). Without one the key field shows the error and the
   brain starts without keys.
 - Icons are placeholders; no icns (macOS bundling), no signing.
 - `npm audit` is clean because package.json overrides `glob` and `minimatch` (test tooling under `@vue/test-utils`)

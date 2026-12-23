@@ -188,13 +188,19 @@ pub fn register_talk(handle: &AppHandle, app: &Arc<App>) {
         return;
     };
     let state = app.clone();
-    let result = gs.on_shortcut(sc.accelerator().as_str(), move |_h, _s, event| {
+    let result = gs.on_shortcut(sc.accelerator().as_str(), move |h, _s, event| {
         let app = state.clone();
+        let shown = h.clone();
         // Never block the OS shortcut thread.
         std::thread::spawn(move || match event.state() {
             ShortcutState::Pressed => {
                 if let Err(e) = press(&app) {
                     eprintln!("talk key: {}", e.code);
+                    // Nobody may be looking at the window: say what is missing where it can be fixed.
+                    if matches!(e.code, "no_key" | "consent" | "pick_app") {
+                        crate::show_popover(&shown);
+                    }
+                    let _ = shown.emit_to(POPOVER, "talk-refused", &e);
                 }
             }
             ShortcutState::Released => app.ptt.release(),

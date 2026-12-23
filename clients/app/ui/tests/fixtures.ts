@@ -3,28 +3,33 @@ import type { Api } from '../src/api'
 import type { Settings, SettingsView } from '../src/types'
 
 export const settings = (over: Partial<Settings> = {}): Settings => ({
-  language: '', onboarded: true, onboarding_step: 'agent', provider: 'demo', model: '', default_mode: 'dry-run',
+  language: '', onboarded: true, onboarding_step: 'agent', provider: 'openai', model: '', default_mode: 'dry-run',
   talk_shortcut: 'ctrl+space', voice_on: false, voice_rate: 0.5, stt: '', stt_language: '', auto_start_brain: true,
-  launch_at_login: false, update_daily: false, consent_given: true, consent_recipients: [], private_app: '', drive_consent: false, ...over,
+  launch_at_login: false, update_daily: false, consent_given: true, consent_recipients: ['OpenAI'], private_app: '', drive_consent: false,
+  home_layout: 'one-box', ...over,
 })
 
 export const providers = [
-  { id: 'openai', name: 'OpenAI', vendor: 'openai', key_account: 'OPENAI_API_KEY', default_model: 'gpt', key_hint: '', },
-  { id: 'chatgpt', name: 'ChatGPT plan', vendor: 'chatgpt', key_account: null, default_model: 'default', key_hint: '', },
-  { id: 'demo', name: 'Demo', vendor: 'fake', key_account: null, default_model: 'demo', key_hint: '', },
+  { id: 'openai', name: 'OpenAI', vendor: 'openai', key_account: 'OPENAI_API_KEY', default_model: 'gpt', key_hint: '', key_page: 'https://platform.openai.com/api-keys' },
+  { id: 'chatgpt', name: 'ChatGPT plan', vendor: 'chatgpt', key_account: null, default_model: 'default', key_hint: '', key_page: null },
+  { id: 'demo', name: 'Demo', vendor: 'fake', key_account: null, default_model: 'demo', key_hint: '', key_page: null },
 ]
 
 export const view = (over: Partial<SettingsView> = {}, s: Partial<Settings> = {}): SettingsView => ({
-  settings: settings(s), recipients: [], consent_covered: true, hotkey: { state: 'global' }, talk_display: 'Ctrl+Space',
+  settings: settings(s), recipients: ['OpenAI'], consent_covered: true, model_ready: true, hotkey: { state: 'global' }, talk_display: 'Ctrl+Space',
   layouts: 1, default_talk: 'ctrl+space', voice_local: false, providers, speech_models: ['parakeet:v3', 'whisper:small'],
   stt_languages: ['', 'en', 'nl'], mic: 'fake', recording: false, ...over,
+})
+
+export const step = (name: string, over: Record<string, unknown> = {}) => ({
+  flow: { step: name, finished: false }, can_continue: true, can_back: name !== 'agent', may_send: true, ...over,
 })
 
 /** Every call the UI can make, as a mock; override what a test cares about. */
 export function mockApi(over: Record<string, unknown> = {}) {
   const handlers: Record<string, (p: never) => void> = {}
   const api = {
-    boot: vi.fn(async () => ({ lang: 'en', fake: true, backend: 'fake', modes: ['dry-run', 'background', 'guide', 'drive'], gated: ['drive'], brain: { state: 'connected' } })),
+    boot: vi.fn(async () => ({ run: 7, lang: 'en', fake: false, backend: 'fake', modes: ['dry-run', 'background', 'guide', 'drive'], gated: ['drive'], brain: { state: 'connected' } })),
     ask: vi.fn(async () => 1),
     stopTask: vi.fn(async () => true),
     listTasks: vi.fn(async () => []),
@@ -32,6 +37,9 @@ export function mockApi(over: Record<string, unknown> = {}) {
     keyStatus: vi.fn(async () => ({ OPENAI_API_KEY: false })),
     keySet: vi.fn(async () => {}),
     keyRemove: vi.fn(async () => {}),
+    keyCheck: vi.fn(async () => 'valid'),
+    openKeyPage: vi.fn(async () => {}),
+    hideWindow: vi.fn(async () => {}),
     listApps: vi.fn(async () => [{ name: 'firefox', pid: 11 }, { name: 'gedit', pid: 12 }]),
     confirmAnswer: vi.fn(async () => {}),
     overlayModel: vi.fn(async () => ({ state: 'idle', say: null, drawings: [], confirm: null, error: null, rev: 0 })),
@@ -51,10 +59,11 @@ export function mockApi(over: Record<string, unknown> = {}) {
     updateCheck: vi.fn(async () => ({ status: 'up-to-date' })),
     permissionsCheck: vi.fn(async () => []),
     chatgptCheck: vi.fn(async () => 'missing'),
-    onboarding: vi.fn(async () => ({ flow: { step: 'agent', seen: ['agent'], finished: false }, can_continue: true, can_back: false, can_skip: true, skip_target: 'share', may_send: false, can_finish: false, consent_covered: true, permissions_ok: true })),
+    onboarding: vi.fn(async () => step('agent')),
     onTask: vi.fn(async (f: (p: never) => void) => { handlers.task = f; return () => {} }),
     onBrain: vi.fn(async (f: (p: never) => void) => { handlers.brain = f; return () => {} }),
     onOverlay: vi.fn(async (f: (p: never) => void) => { handlers.overlay = f; return () => {} }),
+    onTalkRefused: vi.fn(async (f: (p: never) => void) => { handlers.refused = f; return () => {} }),
     onSpeech: vi.fn(async (f: (p: never) => void) => { handlers.speech = f; return () => {} }),
     ...over,
   } as unknown as Api

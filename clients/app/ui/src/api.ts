@@ -3,7 +3,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type {
-  AppEntry, AppError, Boot, BrainStatus, ChatgptSignIn, HistoryEntry, NotesAnswer, OnboardingView, OverlayModel,
+  AppEntry, AppError, Boot, BrainStatus, ChatgptSignIn, HistoryEntry, KeyVerdict, NotesAnswer, OnboardingView, OverlayModel,
   PermissionRow, SettingsView, SpeechProgress, SpeechStatus, TaskInfo,
 } from './types'
 
@@ -20,6 +20,9 @@ export const api = {
   keyStatus: () => invoke<Record<string, boolean>>('key_status'),
   keySet: (name: string, value: string) => invoke<void>('key_set', { name, value }),
   keyRemove: (name: string) => invoke<void>('key_remove', { name }),
+  keyCheck: (name: string, value: string) => invoke<KeyVerdict>('key_check', { name, value }),
+  openKeyPage: (provider: string) => invoke<void>('open_key_page', { provider }),
+  hideWindow: () => invoke<void>('hide_window'),
   onTask: (f: (t: TaskInfo) => void): Promise<UnlistenFn> => listen<TaskInfo>('task-changed', (e) => f(e.payload)),
   settingsGet: () => invoke<SettingsView>('settings_get'),
   settingsSet: (patch: Record<string, unknown>) => invoke<SettingsView>('settings_set', { patch }),
@@ -38,11 +41,13 @@ export const api = {
   updateCheck: () => invoke<{ status: string; version?: string; error?: string }>('update_check'),
   permissionsCheck: () => invoke<PermissionRow[]>('permissions_check'),
   chatgptCheck: () => invoke<ChatgptSignIn>('chatgpt_check'),
-  onboarding: (action: 'state' | 'next' | 'back' | 'skip' | 'restart') => invoke<OnboardingView>('onboarding', { action }),
+  onboarding: (action: 'state' | 'next' | 'back' | 'later' | 'restart') => invoke<OnboardingView>('onboarding', { action }),
   onSpeech: (f: (p: SpeechProgress) => void): Promise<UnlistenFn> =>
     listen<SpeechProgress>('speech-progress', (e) => f(e.payload)),
   onOverlay: (f: (m: OverlayModel) => void): Promise<UnlistenFn> =>
     listen<OverlayModel>('overlay-model', (e) => f(e.payload)),
+  /** The global talk key was pressed and could not start. */
+  onTalkRefused: (f: (e: AppError) => void): Promise<UnlistenFn> => listen<AppError>('talk-refused', (e) => f(e.payload)),
   onBrain: (f: (s: BrainStatus) => void): Promise<UnlistenFn> =>
     listen<BrainStatus>('brain-status', (e) => f(e.payload)),
 }

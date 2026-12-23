@@ -19,6 +19,8 @@ export type BrainStatus =
   | { state: 'checking' }
 
 export interface Boot {
+  /** A task of this run is `<run>-<id>` in History. */
+  run: number
   lang: Lang
   fake: boolean
   modes: ModeName[]
@@ -29,7 +31,7 @@ export interface Boot {
 
 /** A refusal from the Rust side: a stable code the UI translates. */
 export interface AppError {
-  code: 'drive_gated' | 'busy' | 'empty' | 'backend' | 'brain' | 'generic' | 'pick_app' | 'no_apps' | 'consent' | 'mic' | 'drive_owner'
+  code: 'no_key' | 'starting' | 'drive_gated' | 'busy' | 'empty' | 'backend' | 'brain' | 'generic' | 'pick_app' | 'no_apps' | 'consent' | 'mic' | 'drive_owner'
   detail: string | null
 }
 
@@ -74,7 +76,14 @@ export interface Provider {
   key_account: string | null
   default_model: string
   key_hint: string
+  key_page: string | null
 }
+
+/** What the provider said about a key. */
+export type KeyVerdict = 'valid' | 'limited' | 'refused' | 'unreachable' | 'not-verified'
+
+export type HomeLayout = 'one-box' | 'conversation'
+export type SettingsTab = 'model' | 'voice' | 'control' | 'privacy' | 'general'
 
 export interface Settings {
   language: '' | 'en' | 'nl'
@@ -95,6 +104,7 @@ export interface Settings {
   consent_recipients: string[]
   private_app: string
   drive_consent: boolean
+  home_layout: HomeLayout
 }
 
 export type HotkeySupport = { state: 'global' } | { state: 'wayland' } | { state: 'failed'; detail: string }
@@ -103,6 +113,8 @@ export interface SettingsView {
   settings: Settings
   recipients: string[]
   consent_covered: boolean
+  /** The chosen model has its key, or needs none. */
+  model_ready: boolean
   hotkey: HotkeySupport
   talk_display: string
   layouts: number
@@ -151,15 +163,10 @@ export interface PermissionRow {
   state: 'ok' | 'missing' | 'unknown' | 'info'
 }
 
-export type OnboardingStepName = 'agent' | 'share' | 'permissions' | 'voice' | 'practice' | 'done'
+export type OnboardingStepName = 'agent' | 'share' | 'ready'
 export interface OnboardingView {
-  flow: { step: OnboardingStepName; seen: OnboardingStepName[]; finished: boolean }
+  flow: { step: OnboardingStepName; finished: boolean }
   can_continue: boolean
   can_back: boolean
-  can_skip: boolean
-  skip_target: OnboardingStepName | null
   may_send: boolean
-  can_finish: boolean
-  consent_covered: boolean
-  permissions_ok: boolean
 }
