@@ -119,8 +119,9 @@ def unexpected_status(_):
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    """No getuid and no Windows ACLs: neither discovery nor an explicit path can establish trust."""
     exe = make_exe(tmp_path / "bin/codex")
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delattr(os, "getuid", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("PATH", str(exe.parent))
@@ -885,3 +886,103 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+def test_windows_acl_trust_rule():
+    """The Windows counterpart of the POSIX owner check: trusted owner, no broad-group write."""
+    user = "S-1-5-21-1000"
+    write = 0x00000002  # FILE_WRITE_DATA
+    read = 0x00000001  # FILE_READ_DATA
+    assert chatgpt.windows_acl_trusted(user, [("S-1-5-32-545", read)], user)
+    assert chatgpt.windows_acl_trusted("S-1-5-18", [], user)  # SYSTEM
+    assert chatgpt.windows_acl_trusted("S-1-5-32-544", [("S-1-1-0", read)], user)  # Administrators
+    assert not chatgpt.windows_acl_trusted("S-1-5-21-2000", [], user)  # somebody else owns it
+    assert not chatgpt.windows_acl_trusted(user, [("S-1-1-0", write)], user)  # Everyone can write
+    assert not chatgpt.windows_acl_trusted(user, [("S-1-5-11", write)], user)  # Authenticated Users
+    assert not chatgpt.windows_acl_trusted(user, [("S-1-5-32-545", 0x10000000)], user)  # Users, GENERIC_ALL
+    assert not chatgpt.windows_acl_trusted(None, [], user)
+    # Fail-closed beyond the broad groups: an unresolved user, WRITE_OWNER in
+    # any other principal's hands, and MAXIMUM_ALLOWED all refuse.
+    assert not chatgpt.windows_acl_trusted("S-1-5-18", [], None)  # user SID did not resolve
+    assert not chatgpt.windows_acl_trusted(user, [("S-1-5-21-2000", 0x00080000)], user)  # WRITE_OWNER
+    assert not chatgpt.windows_acl_trusted(user, [("S-1-5-21-2000", 0x00040000)], user)  # WRITE_DAC
+    assert not chatgpt.windows_acl_trusted(user, [("S-1-5-21-2000", 0x02000000)], user)  # MAXIMUM_ALLOWED
+    assert chatgpt.windows_acl_trusted(user, [(user, 0x00080000), ("S-1-5-18", 0x10000000)], user)
+    assert chatgpt.windows_acl_trusted(user, [("S-1-5-21-2000", read)], user)  # a stranger may read
+
+
+def _sid_bytes(*subs: int) -> bytes:
+    return bytes([1, len(subs)]) + (5).to_bytes(6, "big") + b"".join(s.to_bytes(4, "little") for s in subs)
+
+
+def _ace(ace_type: int, mask: int, sid: bytes, flags: int = 0) -> bytes:
+    body = mask.to_bytes(4, "little") + sid
+    return bytes([ace_type, flags]) + (4 + len(body)).to_bytes(2, "little") + body
+
+
+def _dacl(*aces: bytes, acl_size: int | None = None, ace_count: int | None = None) -> bytes:
+    body = b"".join(aces)
+    size = 8 + len(body) if acl_size is None else acl_size
+    count = len(aces) if ace_count is None else ace_count
+    return bytes([2, 0]) + size.to_bytes(2, "little") + count.to_bytes(2, "little") + b"\0\0" + body
+
+
+def test_windows_dacl_parser_is_fail_closed():
+    """Handmade DACLs: only plain allow/deny ACEs parse, bounds are checked."""
+    everyone = _sid_bytes(1, 0)  # S-1-5-1-0 shaped; the parser only reads the shape
+    write = 0x00000002
+    assert chatgpt._parse_windows_dacl(_dacl(_ace(0, write, everyone))) == [("S-1-5-1-0", write)]
+    assert chatgpt._parse_windows_dacl(_dacl()) == []  # an empty DACL grants nobody anything
+    assert chatgpt._parse_windows_dacl(_dacl(_ace(1, write, everyone))) == []  # deny only narrows
+    assert chatgpt._parse_windows_dacl(_dacl(_ace(0, write, everyone, flags=0x08))) == []  # inherit-only
+    # Object, callback and compound allow ACEs are refused, not skipped.
+    for ace_type in (5, 9, 4, 0x11):
+        assert chatgpt._parse_windows_dacl(_dacl(_ace(ace_type, write, everyone))) is None
+    # Traversal is bounds-checked against AclSize and the buffer.
+    good = _ace(0, write, everyone)
+    assert chatgpt._parse_windows_dacl(_dacl(good, acl_size=8 + len(good) + 4)) is None  # past the buffer
+    assert chatgpt._parse_windows_dacl(_dacl(good, acl_size=12)) is None  # ACE crosses AclSize
+    assert chatgpt._parse_windows_dacl(_dacl(good, ace_count=2)) is None  # a second ACE is not there
+    assert chatgpt._parse_windows_dacl(b"\x02\0\x08\0") is None  # truncated header
+    truncated_sid = _ace(0, write, everyone)[:-2]
+    header = _dacl(truncated_sid)
+    assert chatgpt._parse_windows_dacl(header) is None  # SID does not fit its ACE
+
+
+def test_windows_cmd_launcher_runs_through_cmd_exe(monkeypatch):
+    """npm's codex.cmd cannot be CreateProcess'd directly; codex.exe can."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
+    argv = chatgpt.command_argv([r"C:\Users\First Last\AppData\Roaming\npm\codex.cmd", "login", "status"])
+    # /s + one outer quote pair: cmd.exe strips the outer pair and keeps the
+    # quoted launcher path intact despite the space in the folder name.
+    assert argv == [
+        r"C:\Windows\System32\cmd.exe",
+        "/d",
+        "/s",
+        "/c",
+        r'""C:\Users\First Last\AppData\Roaming\npm\codex.cmd" login status"',
+    ]
+    exe = [r"C:\Program Files\Codex\codex.exe", "login", "status"]
+    assert chatgpt.command_argv(exe) == exe
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="launches a real .cmd shim; Windows only")
+def test_windows_cmd_shim_in_folder_with_space_actually_runs(tmp_path):
+    """Reviewer-found: argv assertions passed while cmd.exe never reached a
+    shim under a folder with a space. Launch one for real, both ways."""
+    folder = tmp_path / "With Space"
+    folder.mkdir()
+    shim = folder / "codex.cmd"
+    shim.write_text("@echo off\r\necho shim-ran %1\r\n")
+    done = chatgpt._run([str(shim), "status"])
+    assert done is not None and done.returncode == 0 and "shim-ran status" in done.stdout
+
+    async def go():
+        transport = chatgpt.ProcessTransport([str(shim), "status"])
+        await transport.start()
+        out, _ = await transport.proc.communicate()
+        return transport.proc.returncode, out.decode()
+
+    code, out = asyncio.run(go())
+    assert code == 0 and "shim-ran status" in out
