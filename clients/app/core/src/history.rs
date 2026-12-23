@@ -85,7 +85,7 @@ impl History {
             mode: t.mode.to_string(),
             app: t.app.clone(),
             state: state.into(),
-            started_ms: self.run_ms + t.id,
+            started_ms: now_ms(),
             lines: t.lines.iter().rev().take(MAX_LINES).rev().cloned().collect(),
             error: t.error.clone(),
         };

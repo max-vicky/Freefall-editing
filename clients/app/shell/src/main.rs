@@ -13,7 +13,7 @@
 mod extra;
 mod system;
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use freefall_app_core::brain::{self, BrainManager, BrainStatus};
@@ -62,6 +62,39 @@ pub(crate) struct App {
     pub(crate) hotkey: Mutex<HotkeySupport>,
     pub(crate) cancel_install: Mutex<Option<Arc<AtomicBool>>>,
     pub(crate) flow: Mutex<Option<Flow>>,
+    /// Brain starts and restarts asked for and not finished yet.
+    starting: AtomicUsize,
+    /// The brain in use is one the user started: it has its own keys.
+    foreign_brain: AtomicBool,
+    /// When the popover last lost the focus (a click on the tray icon takes it).
+    blurred: Mutex<Option<std::time::Instant>>,
+}
+
+impl App {
+    /// The chosen model has what it needs: its key (saved here, or in the
+    /// environment the brain inherits), or it needs none. A brain the user
+    /// started brings its own keys, so nothing here can say it has none.
+    pub(crate) fn model_ready(&self) -> bool {
+        let s = self.settings.get();
+        let Some(account) = freefall_app_core::models::provider(&s.provider).and_then(|p| p.key_account) else {
+            return true;
+        };
+        self.foreign_brain.load(Ordering::SeqCst)
+            || (!s.auto_start_brain && !self.fake)
+            // A store that cannot be read is not a missing key; the brain's start says what is wrong.
+            || self.keys.has(account).unwrap_or(true)
+            || std::env::var_os(account).is_some_and(|v| !v.is_empty())
+    }
+
+    /// A stable code when this request cannot start now, else None.
+    pub(crate) fn refusal(&self, mode: &str, app: Option<&str>) -> Option<AppError> {
+        freefall_app_core::ready::refusal(&self.settings.get(), self.model_ready(), mode, app)
+            .map(|code| AppError { code, detail: None })
+    }
+
+    pub(crate) fn brain_starting(&self) -> bool {
+        self.starting.load(Ordering::SeqCst) > 0
+    }
 }
 
 struct Sink {
@@ -195,20 +228,35 @@ fn boot(app: State<'_, Arc<App>>, locale: Option<String>) -> Boot {
     }
 }
 
+/// Longest a request waits for a brain that is starting (a little over its own limit).
+const ASK_WAIT: std::time::Duration = std::time::Duration::from_secs(75);
+
 #[tauri::command]
-fn ask(app: State<'_, Arc<App>>, text: String, mode: String, app_name: Option<String>) -> Result<u64, AppError> {
-    let s = app.settings.get();
-    // Nothing is sent before the disclosure covers everyone who would receive data.
-    if !s.consent_covered() {
-        return Err(AppError {
-            code: "consent",
-            detail: None,
-        });
-    }
-    // The Demo model never acts; this also keeps the talk key and the box alike.
-    let mode = freefall_app_core::models::effective_mode(&s.provider, &mode).to_string();
-    app.voice.stop();
-    app.bridge.ask(&text, &mode, app_name.as_deref())
+async fn ask(app: State<'_, Arc<App>>, text: String, mode: String, app_name: Option<String>) -> Result<u64, AppError> {
+    let app = app.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(e) = app.refusal(&mode, app_name.as_deref()) {
+            return Err(e);
+        }
+        // A saved key or a new model restarts the brain: the request waits for it instead of failing.
+        let end = std::time::Instant::now() + ASK_WAIT;
+        while app.brain_starting() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // Read again: the settings may have changed while it waited.
+        if let Some(e) = app.refusal(&mode, app_name.as_deref()) {
+            return Err(e);
+        }
+        // The Demo model never acts; this also keeps the talk key and the box alike.
+        let mode = freefall_app_core::models::effective_mode(&app.settings.get().provider, &mode).to_string();
+        app.voice.stop();
+        app.bridge.ask(&text, &mode, app_name.as_deref())
+    })
+    .await
+    .map_err(|_| AppError {
+        code: "generic",
+        detail: None,
+    })?
 }
 
 /// Running apps for Private mode. Blocking OS calls: off the main thread.
@@ -262,13 +310,33 @@ fn key_status(app: State<'_, Arc<App>>) -> Result<std::collections::BTreeMap<Str
 }
 
 #[tauri::command]
-fn key_set(app: State<'_, Arc<App>>, name: String, value: String) -> Result<(), String> {
-    app.keys.set(&name, &value)
+fn key_set(handle: AppHandle, app: State<'_, Arc<App>>, name: String, value: String) -> Result<(), String> {
+    app.keys.set(&name, &value)?;
+    // The brain reads its keys once, at start.
+    restart_brain(&handle, &app);
+    Ok(())
 }
 
 #[tauri::command]
-fn key_remove(app: State<'_, Arc<App>>, name: String) -> Result<(), String> {
-    app.keys.remove(&name)
+fn key_remove(handle: AppHandle, app: State<'_, Arc<App>>, name: String) -> Result<(), String> {
+    app.keys.remove(&name)?;
+    restart_brain(&handle, &app);
+    Ok(())
+}
+
+/// Hide the popover to the tray (its own close button). Only Quit exits.
+#[tauri::command]
+fn hide_window(handle: AppHandle) {
+    hide(&handle, POPOVER);
+}
+
+/// Open the page where this provider makes keys. The address is Rust's own; the UI sends the id.
+#[tauri::command]
+fn open_key_page(provider: String) -> Result<(), String> {
+    let page = freefall_app_core::models::provider(&provider)
+        .and_then(|p| p.key_page)
+        .ok_or("this provider has no key page")?;
+    freefall_app_core::os::open_page(page)
 }
 
 /// The app's resource folder (where a bundle puts `brain/`), set once at startup.
@@ -278,7 +346,31 @@ pub(crate) fn resource_dir() -> Option<std::path::PathBuf> {
     RESOURCE_DIR.get().cloned()
 }
 
+/// Stop the brain this app started and start it again with the keys and
+/// settings of now, in the background. Requests wait for it (`ask`).
+pub(crate) fn restart_brain(handle: &AppHandle, app: &Arc<App>) {
+    app.starting.fetch_add(1, Ordering::SeqCst);
+    let _ = handle.emit_to(POPOVER, "brain-status", BrainStatus::Checking);
+    let (handle, app) = (handle.clone(), app.clone());
+    std::thread::spawn(move || {
+        app.brain.lock().unwrap().shutdown();
+        let status = ensure_brain(&app, true);
+        app.starting.fetch_sub(1, Ordering::SeqCst);
+        // A newer restart reports for this one.
+        if !app.brain_starting() {
+            let _ = handle.emit_to(POPOVER, "brain-status", status);
+        }
+    });
+}
+
 fn ensure_brain(app: &App, start: bool) -> BrainStatus {
+    let status = ensure_brain_now(app, start);
+    app.foreign_brain
+        .store(matches!(status, BrainStatus::Connected), Ordering::SeqCst);
+    status
+}
+
+fn ensure_brain_now(app: &App, start: bool) -> BrainStatus {
     let mut brain = app.brain.lock().unwrap();
     if !start {
         let status = brain.status();
@@ -317,9 +409,31 @@ fn ensure_brain(app: &App, start: bool) -> BrainStatus {
     status
 }
 
+/// Windows users expect a window they can find again: in the taskbar, movable,
+/// resizable, not on top of everything and not gone at the next click elsewhere.
+#[cfg(windows)]
+fn normal_window(w: &tauri::WebviewWindow) {
+    let _ = w.set_always_on_top(false);
+    let _ = w.set_skip_taskbar(false);
+    let _ = w.set_resizable(true);
+    let _ = w.set_min_size(Some(tauri::LogicalSize::new(440.0, 480.0)));
+    // A small or strongly scaled screen: keep the footer above the taskbar.
+    if let (Ok(Some(mon)), Ok(size)) = (w.primary_monitor(), w.outer_size()) {
+        let area = mon.work_area();
+        if size.height > area.size.height {
+            let _ = w.set_size(tauri::PhysicalSize::new(size.width, area.size.height));
+            let _ = w.set_position(tauri::PhysicalPosition::new(
+                area.position.x + (area.size.width as i32 - size.width as i32) / 2,
+                area.position.y,
+            ));
+        }
+    }
+}
+
 fn show_popover(app: &AppHandle) {
     match app.get_webview_window(POPOVER) {
         Some(w) => {
+            let _ = w.unminimize();
             let shown = w.show();
             let _ = w.set_focus();
             eprintln!("popover: show -> {shown:?}, visible = {:?}", w.is_visible());
@@ -331,9 +445,23 @@ fn show_popover(app: &AppHandle) {
     }
 }
 
+/// On Windows the popover is a normal window that may lie behind others: the
+/// tray icon hides it only when it was in front (the click just took its focus).
+fn was_in_front(app: &AppHandle) -> bool {
+    !cfg!(windows)
+        || app.try_state::<Arc<App>>().is_some_and(|a| {
+            let blurred = *a.blurred.lock().unwrap();
+            blurred.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500))
+        })
+}
+
 fn toggle_popover(app: &AppHandle) {
     match app.get_webview_window(POPOVER) {
-        Some(w) if w.is_visible().unwrap_or(false) => {
+        Some(w)
+            if w.is_visible().unwrap_or(false)
+                && !w.is_minimized().unwrap_or(false)
+                && (w.is_focused().unwrap_or(false) || was_in_front(app)) =>
+        {
             let _ = w.hide();
         }
         _ => show_popover(app),
@@ -379,6 +507,9 @@ fn main() {
             key_status,
             key_set,
             key_remove,
+            extra::key_check,
+            open_key_page,
+            hide_window,
             list_apps,
             confirm_answer,
             overlay_model,
@@ -456,6 +587,9 @@ fn main() {
                 hotkey: Mutex::new(HotkeySupport::Global),
                 cancel_install: Mutex::new(None),
                 flow: Mutex::new(None),
+                starting: AtomicUsize::new(1),
+                foreign_brain: AtomicBool::new(false),
+                blurred: Mutex::new(None),
             });
             tauri_app.manage(state.clone());
             state.bridge.set_drive_consent(state.settings.get().drive_consent);
@@ -488,11 +622,18 @@ fn main() {
             }
             tray.build(&handle)?;
 
-            // The popover hides when it loses focus or is closed; only Quit exits.
+            // The popover hides when it is closed and, outside Windows, when it loses focus; only Quit exits.
             if let Some(w) = tauri_app.get_webview_window(POPOVER) {
+                #[cfg(windows)]
+                normal_window(&w);
                 let hide = w.clone();
                 let blur_handle = handle.clone();
                 w.on_window_event(move |e| match e {
+                    WindowEvent::Focused(false) if cfg!(windows) => {
+                        if let Some(a) = blur_handle.try_state::<Arc<App>>() {
+                            *a.blurred.lock().unwrap() = Some(std::time::Instant::now());
+                        }
+                    }
                     WindowEvent::Focused(false) => {
                         // The first-run guide stays open while it is being used.
                         let onboarded = blur_handle
@@ -529,6 +670,7 @@ fn main() {
             let notify = handle.clone();
             std::thread::spawn(move || {
                 let status = ensure_brain(&bg, true);
+                bg.starting.fetch_sub(1, Ordering::SeqCst);
                 let _ = notify.emit_to(POPOVER, "brain-status", status);
             });
             // Open the popover on launch so starting from the Start menu or

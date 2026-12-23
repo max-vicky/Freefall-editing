@@ -1,11 +1,11 @@
 //! The brain's own command line, run with the brain's Python: on-device
 //! speech models (`speech-model`), per-app notes (`notes --json`) and the
-//! update check (`update check --json`). The brain stores and checks
+//! update check (`update check --json`) and the key check (`key-check`). The brain stores and checks
 //! everything; this only runs the command and reads its answer. Arguments are
 //! fixed words plus values placed after `--`, so a note or app name can never
 //! become a flag. Mirrors `AppNotesModel`, `SpeechModels` and `UpdateCheck`.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::keys::Secret;
 use crate::models::SPEECH_MODELS;
 
 #[derive(Clone)]
@@ -47,6 +48,20 @@ pub struct NotesAnswer {
     pub apps: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default = "yes")]
     pub enabled: bool,
+}
+
+/// What the provider said about a key (`freefall key-check`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeyVerdict {
+    Valid,
+    /// Accepted, but over a quota or a rate.
+    Limited,
+    Refused,
+    /// No answer to trust: the user decides.
+    Unreachable,
+    /// A custom base URL could not confirm it.
+    NotVerified,
 }
 
 fn yes() -> bool {
@@ -101,13 +116,27 @@ impl BrainCli {
 
     /// Run to the end (or kill at `timeout`); (exit code, stdout).
     fn run(&self, args: &[&str], timeout: Duration) -> Result<(i32, String), String> {
+        self.run_with(args, None, timeout)
+    }
+
+    /// [`BrainCli::run`] with one secret line on stdin: never an argument,
+    /// which every process on this computer can list.
+    fn run_with(&self, args: &[&str], secret: Option<&Secret>, timeout: Duration) -> Result<(i32, String), String> {
         let mut child = self
             .command(args)
-            .stdin(Stdio::null())
+            .stdin(if secret.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("cannot run the brain's tools ({}): {e}", self.python.display()))?;
+        if let (Some(s), Some(mut stdin)) = (secret, child.stdin.take()) {
+            // A tool that quit early closes the pipe; its exit says why.
+            let _ = writeln!(stdin, "{}", s.expose());
+        }
         let mut out = child.stdout.take().ok_or("no output")?;
         let reader = std::thread::spawn(move || {
             let mut s = String::new();
@@ -210,6 +239,17 @@ impl BrainCli {
         }
         let (_, out) = self.run(&args, Duration::from_secs(30))?;
         serde_json::from_str(out.trim()).map_err(|_| "The brain did not answer. Try again in a moment.".to_string())
+    }
+
+    /// Ask the provider whether a key works: one free request, no screen. A
+    /// brain without this command cannot say, so the user decides.
+    pub fn key_check(&self, vendor: &str, key: &Secret) -> Result<KeyVerdict, String> {
+        #[derive(Deserialize)]
+        struct Answer {
+            verdict: KeyVerdict,
+        }
+        let (_, out) = self.run_with(&["key-check", "--provider", vendor], Some(key), Duration::from_secs(30))?;
+        Ok(serde_json::from_str::<Answer>(out.trim()).map_or(KeyVerdict::Unreachable, |a| a.verdict))
     }
 
     /// `update check --json`: one JSON object, status "up-to-date", "available" or "error".
@@ -325,6 +365,36 @@ mod tests {
                 .unwrap_err()
                 .contains("cannot run the brain's tools")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_goes_over_stdin_and_never_into_the_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("ff-keycheck-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (tool, seen) = (d.join("python"), d.join("seen"));
+        let script = |answer: &str| {
+            format!(
+                "#!/bin/sh\nread -r k\nprintf '%s|%s' \"$*\" \"$k\" > '{}'\necho '{answer}'\n",
+                seen.display()
+            )
+        };
+        let write = |answer: &str| {
+            std::fs::write(&tool, script(answer)).unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        let key = Secret::new("<TEST_KEY>");
+        write(r#"{"verdict": "not-verified"}"#);
+        let cli = BrainCli::new(&tool);
+        assert_eq!(cli.key_check("openai", &key), Ok(KeyVerdict::NotVerified));
+        assert_eq!(
+            std::fs::read_to_string(&seen).unwrap(),
+            "-I -B -m freefall.cli key-check --provider openai|<TEST_KEY>"
+        );
+        write("usage: freefall [-h]");
+        assert_eq!(cli.key_check("openai", &key), Ok(KeyVerdict::Unreachable));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

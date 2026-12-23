@@ -1398,6 +1398,19 @@ def cmd_bench(args) -> int:
 
 
 # ---------------------------------------------------------------------- models
+KEY_CHECK_VENDORS = ("openai", "anthropic", "gemini", "openrouter", "deepseek")
+
+
+def cmd_key_check(args) -> int:
+    """One JSON line with the verdict (for the app's key field). The key is read
+    from stdin so it is never in a process list, and is never printed."""
+    from . import key_check
+
+    key = sys.stdin.readline(key_check.MAX_KEY + 2)
+    print(json.dumps({"verdict": key_check.check(args.key_vendor, key, _config_from_args(args))}))
+    return 0
+
+
 def cmd_models(args) -> int:
     """Public model list of OpenRouter or Vercel AI Gateway, no key sent."""
     from . import catalog
@@ -1503,6 +1516,11 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.set_defaults(func=cmd_doctor)
+
+    kc = sub.add_parser("key-check", help="ask a provider whether an API key works (the key is read from stdin)")
+    kc.add_argument("--config", help="TOML config path")
+    kc.add_argument("--provider", dest="key_vendor", required=True, choices=sorted(KEY_CHECK_VENDORS))
+    kc.set_defaults(func=cmd_key_check)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
     m.add_argument("--config", help="TOML config path")

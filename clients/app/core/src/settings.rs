@@ -41,6 +41,9 @@ pub struct Settings {
     /// "Allow Drive mode": Drive uses the real pointer and keyboard. Off by
     /// default; only the user's explicit action in Settings turns it on.
     pub drive_consent: bool,
+    /// Home: "one-box" (the request box on top, the last task under it) or
+    /// "conversation" (requests and answers stack up, the box at the bottom).
+    pub home_layout: String,
 }
 
 impl Default for Settings {
@@ -64,6 +67,7 @@ impl Default for Settings {
             consent_recipients: Vec::new(),
             private_app: String::new(),
             drive_consent: false,
+            home_layout: "one-box".into(),
         }
     }
 }
@@ -95,9 +99,16 @@ impl Settings {
         if self.private_app.chars().count() > 100 || self.private_app.chars().any(char::is_control) {
             return Err("bad app name".into());
         }
-        if !["agent", "share", "permissions", "voice", "practice", "done"].contains(&self.onboarding_step.as_str()) {
-            self.onboarding_step = "agent".into();
+        if !["one-box", "conversation"].contains(&self.home_layout.as_str()) {
+            return Err("home layout is one-box or conversation".into());
         }
+        self.onboarding_step = match self.onboarding_step.as_str() {
+            s @ ("agent" | "share" | "ready") => s,
+            // Pages of the first guide, now one.
+            "permissions" | "voice" | "practice" | "done" => "ready",
+            _ => "agent",
+        }
+        .into();
         self.consent_recipients
             .retain(|r| r.chars().count() <= 100 && !r.chars().any(char::is_control));
         self.consent_recipients.sort();
@@ -229,6 +240,24 @@ mod tests {
         assert!(!s.onboarded && s.auto_start_brain && !s.launch_at_login && !s.update_daily);
         assert!(!s.drive_consent, "Drive is off until the user allows it");
         assert_eq!(s.talk_shortcut, "ctrl+space");
+        assert_eq!(s.home_layout, "one-box");
+    }
+
+    #[test]
+    fn a_file_from_before_the_home_layout_and_the_short_guide_still_opens() {
+        let d = dir("older");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("settings.json"),
+            r#"{"provider":"openai","onboarding_step":"practice"}"#,
+        )
+        .unwrap();
+        let s = SettingsStore::open(&d).get();
+        assert_eq!(
+            (s.provider.as_str(), s.home_layout.as_str(), s.onboarding_step.as_str()),
+            ("openai", "one-box", "ready")
+        );
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -268,6 +297,7 @@ mod tests {
             |s| s.stt_language = "--x".into(),
             |s| s.talk_shortcut = "banana".into(),
             |s| s.default_mode = "drive".into(),
+            |s| s.home_layout = "three-boxes".into(),
         ] {
             assert!(store.update(f).is_err());
         }

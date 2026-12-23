@@ -145,6 +145,12 @@ impl KeyStore {
         self.backing.delete(name)
     }
 
+    /// Whether this key is set. The value stays here.
+    pub fn has(&self, name: &str) -> Result<bool, String> {
+        Self::check(name)?;
+        Ok(self.backing.get(name)?.is_some())
+    }
+
     /// Which known keys are set. Names only.
     pub fn status(&self) -> Result<BTreeMap<String, bool>, String> {
         KEY_NAMES
@@ -178,7 +184,8 @@ mod tests {
         let s = KeyStore::memory();
         assert!(s.status().unwrap().values().all(|set| !set));
         s.set("OPENAI_API_KEY", "  <OPENAI_KEY>\n").unwrap();
-        assert!(s.status().unwrap()["OPENAI_API_KEY"]);
+        assert!(s.status().unwrap()["OPENAI_API_KEY"] && s.has("OPENAI_API_KEY").unwrap());
+        assert!(!s.has("GEMINI_API_KEY").unwrap() && s.has("PATH").is_err());
         let env = s.brain_env().unwrap();
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.expose().to_string());
         assert_eq!(get("OPENAI_API_KEY").as_deref(), Some("<OPENAI_KEY>"));

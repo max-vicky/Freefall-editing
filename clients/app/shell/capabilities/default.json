@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The popover window: its own commands and event listening. No fs, shell, http, opener or window control from the webview.",
+  "description": "The popover window: its own commands and event listening. No fs, shell, http, opener or window control from the webview: hide_window only hides this window, and open_key_page takes a provider id and opens the address Rust holds for it.",
   "windows": [
     "popover"
   ],
@@ -17,6 +17,9 @@
     "allow-key-status",
     "allow-key-set",
     "allow-key-remove",
+    "allow-key-check",
+    "allow-open-key-page",
+    "allow-hide-window",
     "allow-list-apps",
     "allow-settings-get",
     "allow-settings-set",

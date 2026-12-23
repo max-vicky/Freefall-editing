@@ -148,6 +148,7 @@ def _sweep(say) -> None:
                     grown = _grows(check, small, big)
                     if grown:
                         say(f"slow {label}: {what} {grown[0]:.2f} -> {grown[1]:.2f} ms")
+
                 # Plain text is timed only for a try over CAP_MS (a slower machine).
                 def over_cap(runs, check=check, text=cap_text) -> bool:
                     took_ms = _ms(check, text, runs)

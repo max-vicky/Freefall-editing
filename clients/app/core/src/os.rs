@@ -178,6 +178,30 @@ impl BackendFactory for OsFactory {
     }
 }
 
+/// Open a web page in the user's browser. Only https, and only addresses the
+/// app itself holds (the callers pass a provider id, never text from the UI).
+pub fn open_page(url: &'static str) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("not a web page".into());
+    }
+    #[cfg(windows)]
+    return freefall_windows::win::open::open(url).map(|_| ());
+    #[cfg(target_os = "linux")]
+    return std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|mut child| {
+            // Reaped in the background: xdg-open may live as long as the browser.
+            std::thread::spawn(move || child.wait());
+        })
+        .map_err(|e| format!("could not open the browser: {e}"));
+    #[cfg(not(any(windows, target_os = "linux")))]
+    Err("opening a page is not supported here".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use freefall_app_core::brain;
-use freefall_app_core::brain_cli::{BrainCli, InstallLine, SpeechStatus};
+use freefall_app_core::brain_cli::{BrainCli, InstallLine, KeyVerdict, SpeechStatus};
 use freefall_app_core::bridge::AppError;
 use freefall_app_core::hotkey::{self, HotkeySupport, Shortcut};
+use freefall_app_core::keys::Secret;
 use freefall_app_core::models::{self, PROVIDERS, Provider};
 use freefall_app_core::settings::Settings;
 use serde::Serialize;
@@ -23,6 +24,8 @@ pub struct SettingsView {
     settings: Settings,
     recipients: Vec<String>,
     consent_covered: bool,
+    /// The chosen model has its key, or needs none.
+    model_ready: bool,
     hotkey: HotkeySupport,
     /// The accelerator as the OS names it, for display.
     talk_display: String,
@@ -42,6 +45,7 @@ pub fn view(app: &App) -> SettingsView {
     SettingsView {
         recipients: s.recipients(),
         consent_covered: s.consent_covered(),
+        model_ready: app.model_ready(),
         hotkey: app.hotkey.lock().unwrap().clone(),
         talk_display: Shortcut::parse(&s.talk_shortcut)
             .map(|x| x.accelerator())
@@ -99,12 +103,7 @@ fn apply_change(handle: &AppHandle, app: &Arc<App>, before: &Settings, after: &S
     }
     if before.brain_args().ok() != after.brain_args().ok() || before.auto_start_brain != after.auto_start_brain {
         // The brain this app started restarts with the new model or speech settings.
-        let (handle, app) = (handle.clone(), app.clone());
-        std::thread::spawn(move || {
-            app.brain.lock().unwrap().shutdown();
-            let status = crate::ensure_brain(&app, true);
-            let _ = handle.emit_to(POPOVER, "brain-status", status);
-        });
+        crate::restart_brain(handle, app);
     }
     crate::system::apply(app, before, after);
 }
@@ -138,15 +137,19 @@ pub fn set_context(app: State<'_, Arc<App>>, mode: String, app_name: Option<Stri
 }
 
 fn check_ready(app: &App) -> Result<(String, Option<String>), AppError> {
-    let s = app.settings.get();
-    if !s.consent_covered() {
+    let (mode, private) = app.context.lock().unwrap().clone();
+    if let Some(e) = app.refusal(&mode, private.as_deref()) {
+        return Err(e);
+    }
+    // Speech cannot wait for a brain that is starting: say so before the user talks.
+    if app.brain_starting() {
         return Err(AppError {
-            code: "consent",
+            code: "starting",
             detail: None,
         });
     }
-    let (mode, private) = app.context.lock().unwrap().clone();
-    Ok((models::effective_mode(&s.provider, &mode).to_string(), private))
+    let provider = app.settings.get().provider;
+    Ok((models::effective_mode(&provider, &mode).to_string(), private))
 }
 
 /// Start talking (the popover's Talk button; the hotkey does the same).
@@ -208,6 +211,24 @@ fn cli(_app: &App) -> Result<BrainCli, String> {
     brain::find_python(&exe, crate::resource_dir().as_deref(), &|k| std::env::var(k).ok())
         .map(|p| BrainCli::new(&p))
         .ok_or_else(|| "no brain was found (set FREEFALL_BRAIN_PYTHON for a development brain)".to_string())
+}
+
+/// Ask the provider whether a key works, before it is saved. The key goes to
+/// the brain's tool over stdin and from there only to that provider.
+#[tauri::command]
+pub async fn key_check(app: State<'_, Arc<App>>, name: String, value: String) -> Result<KeyVerdict, String> {
+    let provider = PROVIDERS
+        .iter()
+        .find(|p| p.key_account == Some(name.as_str()))
+        .ok_or("unknown key name")?;
+    let key = Secret::new(value.trim());
+    if app.fake {
+        return Ok(KeyVerdict::Valid);
+    }
+    let app = app.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || cli(&app)?.key_check(provider.vendor, &key))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -281,7 +302,7 @@ pub async fn speech_remove(app: State<'_, Arc<App>>, model: String) -> Result<()
 use freefall_app_core::brain_cli::{NotesAction, NotesAnswer};
 use freefall_app_core::chatgpt::{self, SignIn};
 use freefall_app_core::history::Entry;
-use freefall_app_core::onboarding::{Facts, Flow, Step};
+use freefall_app_core::onboarding::{Facts, Flow};
 use freefall_app_core::permissions::{self, Row};
 
 #[tauri::command]
@@ -346,18 +367,13 @@ pub struct OnboardingView {
     flow: Flow,
     can_continue: bool,
     can_back: bool,
-    can_skip: bool,
-    skip_target: Option<Step>,
     may_send: bool,
-    can_finish: bool,
-    consent_covered: bool,
-    permissions_ok: bool,
 }
 
 fn facts(app: &App) -> Facts {
     Facts {
+        model_ready: app.model_ready(),
         consent_covered: app.settings.get().consent_covered(),
-        permissions_ok: permissions::all_ok(&permissions::check_now()),
     }
 }
 
@@ -365,17 +381,12 @@ fn onboarding_view(flow: &Flow, f: Facts) -> OnboardingView {
     OnboardingView {
         can_continue: flow.can_continue(f),
         can_back: flow.can_go_back(),
-        can_skip: flow.can_skip(),
-        skip_target: flow.skip_target(),
         may_send: flow.may_send(f),
-        can_finish: flow.can_finish(f),
-        consent_covered: f.consent_covered,
-        permissions_ok: f.permissions_ok,
         flow: flow.clone(),
     }
 }
 
-/// The first-run flow. `action`: "state", "next", "back", "skip", "restart".
+/// The first-run flow. `action`: "state", "next", "back", "later", "restart".
 /// The page left on is saved, so a closed first run resumes there.
 #[tauri::command]
 pub fn onboarding(app: State<'_, Arc<App>>, action: String) -> Result<OnboardingView, String> {
@@ -403,8 +414,9 @@ pub fn onboarding(app: State<'_, Arc<App>>, action: String) -> Result<Onboarding
         "back" => {
             cur.back();
         }
-        "skip" => {
-            cur.skip(f);
+        "later" => {
+            cur.later();
+            app.settings.update(|s| s.onboarded = true)?;
         }
         "restart" => {
             *cur = Flow::default();
