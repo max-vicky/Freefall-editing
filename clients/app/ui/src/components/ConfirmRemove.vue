@@ -13,7 +13,9 @@ async function ask(on: boolean) {
   await nextTick()
   ;(on ? keep : first).value?.focus()
 }
-function yes() {
+function yes(e: MouseEvent) {
+  // The second half of a double click on the first button lands here, before the question was read.
+  if (e.detail > 1) return
   asking.value = false
   emit('yes')
 }

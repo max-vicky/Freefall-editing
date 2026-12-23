@@ -63,6 +63,15 @@ describe('SettingsView', () => {
     expect(api.keyRemove).toHaveBeenCalledWith('AI_GATEWAY_API_KEY')
     w.unmount()
   })
+  it('a double click on Remove key only asks', async () => {
+    const { api, w } = mountIt('model')
+    await w.get('[data-testid="key-remove"] button').trigger('click', { detail: 1 })
+    await w.get('[data-testid="key-remove"] [data-act="yes"]').trigger('click', { detail: 2 })
+    expect(api.keyRemove).not.toHaveBeenCalled()
+    await w.get('[data-testid="key-remove"] [data-act="yes"]').trigger('click', { detail: 1 })
+    expect(api.keyRemove).toHaveBeenCalledTimes(1)
+    w.unmount()
+  })
   it('the disclosure names who gets the recording, and never the wrong company', () => {
     const says = (o: Parameters<typeof view>[0]) => mountIt('privacy', {}, view(o)).w.get('[data-testid="share"]').text()
     expect(says({})).toContain('OpenAI gets the recording')

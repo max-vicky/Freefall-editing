@@ -26,7 +26,7 @@ watch(
   async (now, before) => {
     if (before !== 'running' || !now || now === 'running') return
     await nextTick()
-    if (document.activeElement === document.body) document.querySelector<HTMLElement>('.hrow[aria-expanded="true"]')?.focus()
+    if (document.activeElement === document.body) document.querySelector<HTMLElement>('.hrow[aria-expanded="true"]')?.focus({ preventScroll: true })
   },
 )
 const dayText = (d: string) => (d === 'today' || d === 'yesterday' ? t('history.' + d) : d[0]!.toUpperCase() + d.slice(1))
