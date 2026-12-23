@@ -16,7 +16,8 @@ import sys
 from typing import Any, AsyncIterator, Mapping, Sequence
 
 from ..act.keys import normalize_key
-from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS
+from ..commands import MAX_OPEN_CHARS, MAX_TYPE_CHARS, MAX_WAIT_MS
+from ..open_links import link_error
 from ._http import sse_json
 from .gemini import output_budget
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
@@ -333,6 +334,26 @@ def action_to_lines(
         lines.append(f"hold mouse {button}" if action == "mouse_down" else "release mouse")
         return lines
 
+    # The open command already opens an app or a link with its own checks and the safety
+    # gate still applies to it. Only a target that passes the same checks the parser
+    # makes is mapped. Anything else stays a say line so nothing is silently dropped.
+    if action in {"open_app", "navigate"}:
+        raw = data.get("app_name" if action == "open_app" else "url")
+        if isinstance(raw, str):
+            target = raw.strip()
+            spaced = action == "navigate" and any(c.isspace() for c in target)
+            if (
+                target
+                and not spaced
+                and len(target) <= MAX_OPEN_CHARS
+                and target.isprintable()
+                and link_error(target) is None
+            ):
+                return [f"open {quote_arg(target)}"]
+            detail = f"app={raw}" if action == "open_app" else f"url={raw}"
+            return [_unsupported_say(action, data, detail)]
+        return [_unsupported_say(action, data)]
+
     # Known Gemini actions without a direct command grammar equivalent, plus any unknown action:
     # always produce a `say` line so nothing is silently dropped.
     detail_parts: list[str] = []
@@ -340,10 +361,6 @@ def action_to_lines(
         pt = _extract_xy(data, width, height)
         if pt is not None:
             detail_parts.append(f"at ({pt[0]}, {pt[1]})")
-    elif action == "navigate" and isinstance(data.get("url"), str):
-        detail_parts.append(f"url={data['url']}")
-    elif action == "open_app" and isinstance(data.get("app_name"), str):
-        detail_parts.append(f"app={data['app_name']}")
     return [_unsupported_say(action or "unknown", data, ", ".join(detail_parts))]
 
 
