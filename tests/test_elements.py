@@ -148,6 +148,17 @@ def test_text_recognition_rows_keep_text_source_and_reach_the_gate():
     asyncio.run(run())
 
 
+def test_ocr_rows_pressed_with_confirmations_off_still_ask_for_sensitive_controls(monkeypatch):
+    from freefall.decide.fake import FakeDecider
+
+    for label in ("Sign in", "Pay now", "Password"):
+        el = dict(n=1, role="text", label=label, x=4, y=10, w=40, h=16, source="text")
+        t = table(el)
+        gate = SafetyGate(FakeDecider({"risk": 0}), confirmations=False, platform="macos")
+        verdict = asyncio.run(gate.check(parse_line("press #1", elements=t), None, "Task: open the page"))
+        assert verdict.action == "confirm" and verdict.force and "always asks" in verdict.reason, label
+
+
 def test_ocr_rows_never_take_the_fast_path(monkeypatch):
     from brain_host import as_brain_host
     from freefall.decide.fake import FakeDecider

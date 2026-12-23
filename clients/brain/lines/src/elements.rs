@@ -35,6 +35,9 @@ pub const TEXT_KEYS: &[&str] = &[
     "ancestor",
     "dialog",
 ];
+/// Password field roles (macOS AXSecureTextField, AT-SPI password text):
+/// listed by role and frame only.
+pub const SECURE_ROLES: &[&str] = &["AXSecureTextField", "password text", "password"];
 /// The open menu, popover, sheet or dialog an element sits in.
 pub const LAYERS: &[&str] = &["menu", "popover", "sheet", "dialog"];
 
@@ -220,7 +223,14 @@ pub fn parse_table(data: &Map<String, Value>) -> Result<ElementTable, &'static s
         for (k, v) in [("x", x), ("y", y), ("w", ew), ("h", eh)] {
             el.insert(k.into(), Value::from(v));
         }
-        for k in TEXT_KEYS {
+        // A password field is listed by role and frame only, so the gate can
+        // name it; whatever text a client sent with it is dropped.
+        let keys: &[&str] = if SECURE_ROLES.contains(&role.as_str()) {
+            &[]
+        } else {
+            TEXT_KEYS
+        };
+        for k in keys {
             if let Some(v) = clean_text(e.get(*k)) {
                 el.insert((*k).into(), Value::String(v));
             }
@@ -232,6 +242,13 @@ pub fn parse_table(data: &Map<String, Value>) -> Result<ElementTable, &'static s
             && LAYERS.contains(&layer.as_str())
         {
             el.insert("layer".into(), Value::String(layer.clone()));
+        }
+        match e.get("source") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(source)) if source == "ax" || source == "text" => {
+                el.insert("source".into(), Value::String(source.clone()));
+            }
+            Some(_) => return Err("invalid element source"),
         }
         out.push((n, el));
         if out.len() >= MAX_ELEMENTS {
@@ -334,6 +351,17 @@ mod tests {
         );
         assert_eq!(t.lines("norm1000", 1), vec!["#1 button \"Send\" @75,67".to_string()]);
         assert_eq!(t.state_text(40), "button \"Send\"; textfield = \"a b\"");
+    }
+
+    #[test]
+    fn text_recognition_source_is_kept_and_unknown_sources_are_refused() {
+        let mut row =
+            json!({"n": 1, "role": "text", "label": "Export", "source": "text", "x": 10, "y": 10, "w": 40, "h": 20});
+        let d = obj(json!({"table": "t", "frame_seq": 1, "frame": [400, 300], "elements": [row]}));
+        assert_eq!(parse_table(&d).unwrap().get(1).unwrap()["source"], "text");
+        row["source"] = json!("ocr");
+        let bad = obj(json!({"table": "t", "frame_seq": 1, "frame": [400, 300], "elements": [row]}));
+        assert_eq!(parse_table(&bad), Err("invalid element source"));
     }
 
     #[test]
