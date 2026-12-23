@@ -567,6 +567,10 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 - More providers and decision backends.
 - More models in the benchmarks. [BENCHMARKS.md](BENCHMARKS.md) has task success and median task time for three planners and the offline speed tests, with the raw runs; the Anthropic, Gemini, ChatGPT and Ollama routes are not measured yet.
 
+## Built on Freefall
+
+- [Open-Skydive](https://github.com/lancelin111/open-skydive) — low-latency cloud engine (streaming visual KV cache, zero-wait action DSL, local safety gate) plus local voice and MCP server, plugged into Freefall's `/v1/session` protocol.
+
 ## Contributing
 
 Pull requests are welcome. Tests run offline with no network and no real input. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the rules that keep this safe to run on people's machines.
