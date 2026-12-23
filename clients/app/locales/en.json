@@ -110,6 +110,7 @@
   "stt.download": "Download",
   "stt.cancel": "Cancel",
   "stt.remove": "Remove",
+  "stt.remove.ask": "To use it again you have to download it again.",
   "stt.use": "Use",
   "stt.ready": "Downloaded",
   "stt.missing": "Not downloaded",

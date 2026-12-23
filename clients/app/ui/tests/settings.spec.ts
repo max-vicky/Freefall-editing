@@ -31,6 +31,15 @@ describe('SettingsView', () => {
     expect(api.settingsSet).toHaveBeenCalledWith({ home_layout: 'conversation' })
     w.unmount()
   })
+  it('a layout that could not be saved is not shown as chosen', async () => {
+    const { w } = mountIt('general', { settingsSet: vi.fn(async () => Promise.reject('disk full')) })
+    const radio = (l: string) => w.get(`[data-layout="${l}"] input`).element as HTMLInputElement
+    await w.get('[data-layout="conversation"] input').setValue(true)
+    await flushPromises()
+    expect(w.get('[data-testid="settings-problem"]').text()).toContain('disk full')
+    expect([radio('one-box').checked, radio('conversation').checked]).toEqual([true, false])
+    w.unmount()
+  })
   it('never shows a stored key: only that it is saved, and removes it', async () => {
     const { api, w } = mountIt('model')
     expect(w.get('[data-testid="key-saved"]').text()).toContain('Saved on this computer')
@@ -148,7 +157,9 @@ describe('SettingsView', () => {
     say({ model: 'parakeet:v3', state: 'error', detail: 'cancelled' })
     await flushPromises()
     expect(w.text()).toContain('cancelled')
-    await w.get('[data-model="whisper:small"] [data-action="remove"]').trigger('click')
+    await w.get('[data-model="whisper:small"] [data-act="ask"]').trigger('click')
+    expect(api.speechRemove).not.toHaveBeenCalled()
+    await w.get('[data-model="whisper:small"] [data-act="yes"]').trigger('click')
     expect(api.speechRemove).toHaveBeenCalledWith('whisper:small')
     w.unmount()
   })

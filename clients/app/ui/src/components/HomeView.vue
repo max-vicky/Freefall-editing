@@ -153,9 +153,9 @@ defineExpose({ focus: () => box.value?.focus(), chooseApp: () => box.value?.choo
           :scripted="scripted" :listening="live?.state === 'listening'" :pending="pending !== null" :error="error"
           @submit="(v) => emit('ask', v)" @error="(k, d) => emit('error', k, d)" :aside="aside" @restore="emit('restore')" @voice="emit('settings', 'voice')" @locked="emit('locked')"
         />
-        <div class="who"><button type="button" data-testid="who" @click="emit('settings', 'privacy')"><Icon name="eye" /><span class="grow">{{ who }}</span><Icon name="chevron-right" /></button></div>
+        <div class="who"><button type="button" data-testid="who" :title="who" @click="emit('settings', 'privacy')"><Icon name="eye" /><span class="grow">{{ who }}</span><Icon name="chevron-right" /></button></div>
       </div>
     </div>
-    <div v-else class="who"><button type="button" data-testid="who" @click="emit('settings', 'privacy')"><span class="col"><Icon name="eye" /><span class="grow">{{ who }}</span><Icon name="chevron-right" /></span></button></div>
+    <div v-else class="who"><button type="button" data-testid="who" :title="who" @click="emit('settings', 'privacy')"><span class="col"><Icon name="eye" /><span class="grow">{{ who }}</span><Icon name="chevron-right" /></span></button></div>
   </template>
 </template>

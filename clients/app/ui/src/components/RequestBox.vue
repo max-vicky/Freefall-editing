@@ -109,7 +109,7 @@ defineExpose({ focus: () => field.value?.focus(), chooseApp: () => scope.value?.
     </div>
     <p v-if="text.length >= LIMIT" class="err askerr" role="status">{{ format('ask.limit', { n: LIMIT.toLocaleString(lang) }) }}</p>
     <p v-if="aside" class="mute sm askerr">{{ t('ask.aside') }} <button type="button" class="link" data-testid="restore" @click="emit('restore')">{{ t('ask.restore') }}</button></p>
-    <p v-if="error" class="err askerr" role="alert">{{ t(error.key) }}<template v-if="error.detail"> {{ error.detail }}</template></p>
+    <p v-if="error" class="err askerr" role="alert">{{ t(error.key) }}{{ error.detail ? ' ' + error.detail : '' }}</p>
     <div class="comprow">
       <ModeMenu v-model="mode" :modes="modes" :gated="gated" :scripted="scripted" @locked="emit('locked')" />
       <ScopeMenu ref="scope" v-model="app" :api="api" :mode="scripted && mode === 'background' ? 'dry-run' : mode" />

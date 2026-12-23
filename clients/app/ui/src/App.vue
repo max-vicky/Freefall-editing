@@ -114,6 +114,8 @@ async function ask(words: string, m: ModeName, inApp: string | null, draft = fal
   error.value = null
   dropped = false
   pending.value = { text: words, mode: m, app: inApp }
+  // Run again and its row are gone.
+  void nextTick(focused)
   try {
     const id = await props.api.ask(words, m, inApp)
     if (draft && text.value.trim() === words) {
@@ -242,7 +244,9 @@ watch([mode, app], () => void props.api.setContext(mode.value, app.value || null
 watch([text, mode, app], () => (error.value = null))
 /** The window was opened to ask for something: be ready to type. */
 function focused() {
-  if (document.activeElement === document.body) home.value?.focus()
+  if (document.activeElement !== document.body) return
+  if (home.value) home.value.focus()
+  else document.querySelector<HTMLElement>('[data-testid="back"]')?.focus({ preventScroll: true })
 }
 // Tab that comes round again also gives the window focus; the next button is its place, not the box.
 let tabbed = 0

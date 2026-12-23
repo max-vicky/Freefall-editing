@@ -19,13 +19,19 @@ function place() {
   const m = menu.value
   if (!b || !m) return
   if (props.look === 'select') m.style.minWidth = `${b.width}px`
+  m.style.maxHeight = ''
   const w = m.offsetWidth
   const h = m.offsetHeight
   const left = b.left + b.width / 2 > innerWidth / 2 && props.look === 'pick' ? b.right - w : b.left
   const below = b.bottom + 4
-  const top = below + h > innerHeight - 8 ? b.top - h - 4 : below
+  // Never over its own button: on the side with the most room, and it scrolls when that is not enough.
+  const under = innerHeight - 8 - below
+  const over = b.top - 12
+  const up = h > under && over > under
+  const fits = Math.min(h, up ? over : under)
+  if (fits < h) m.style.maxHeight = `${fits}px`
   m.style.left = `${Math.max(8, Math.min(left, innerWidth - w - 8))}px`
-  m.style.top = `${Math.max(8, Math.min(top, innerHeight - h - 8))}px`
+  m.style.top = `${up ? b.top - 4 - fits : below}px`
 }
 const items = () => Array.from(menu.value?.querySelectorAll<HTMLButtonElement>('.mi:not(:disabled)') ?? [])
 

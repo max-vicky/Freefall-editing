@@ -98,7 +98,7 @@ defineExpose({ save, busy, filled: computed(() => !!value.value.trim()), focus: 
         id="key" ref="field" v-model="value" class="in" type="password" autocomplete="off" spellcheck="false" :disabled="busy"
         :placeholder="saved ? t('key.replace') : t('key.paste')" :aria-invalid="!!problem" aria-describedby="key-problem" @keydown.enter.prevent="submit()"
       />
-      <button v-if="button" type="button" class="btn" :class="{ pri: !saved }" data-testid="key-save" :disabled="busy" @click="save()">{{ busy ? t('key.checking') : button }}</button>
+      <button v-if="button" type="button" class="btn" :class="{ pri: !saved }" data-testid="key-save" :disabled="busy" @click="save()"><span class="either"><span :class="{ off: busy }">{{ button }}</span><span :class="{ off: !busy }">{{ t('key.checking') }}</span></span></button>
     </div>
     <p id="key-problem" class="err" role="alert" :hidden="!problem">{{ problem }}</p>
     <button v-if="canForce" type="button" class="btn gap-tm" data-testid="key-force" @click="submit(true)">{{ t(works ? 'key.save_limited' : 'key.save_anyway') }}</button>

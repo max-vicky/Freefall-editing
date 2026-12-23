@@ -84,6 +84,7 @@ onMounted(load)
           </div>
         </div>
       </section>
+      <p class="sr" role="status">{{ all.length && !groups.length ? format('history.no_match', { q: query.trim() }) : '' }}</p>
       <div v-if="entries && !all.length" class="none"><p>{{ t('history.empty') }}</p></div>
       <div v-else-if="entries && !groups.length" class="none">
         <p class="wrap">{{ format('history.no_match', { q: query.trim() }) }}</p>

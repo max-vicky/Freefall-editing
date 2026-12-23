@@ -46,6 +46,13 @@ async function set(patch: Record<string, unknown>) {
     failed(String(e))
   }
 }
+/** A radio shows the press at once; after a failed save it shows the setting again. */
+async function layout(l: string, e: Event) {
+  const group = (e.target as HTMLElement).closest('[role="radiogroup"]')
+  await set({ home_layout: l })
+  await nextTick()
+  group?.querySelectorAll('input').forEach((i) => (i.checked = i.value === props.view.settings.home_layout))
+}
 function show(id: SettingsTab) {
   askDrive.value = false
   problem.value = ''
@@ -128,7 +135,7 @@ async function checkUpdate() {
           <span id="layout" class="lb">{{ t('layout.title') }}</span>
           <div class="grp panel" role="radiogroup" aria-labelledby="layout">
             <label v-for="l in LAYOUTS" :key="l" class="opt" :data-layout="l">
-              <input class="sr" type="radio" name="layout" :value="l" :checked="view.settings.home_layout === l" @change="set({ home_layout: l })" />
+              <input class="sr" type="radio" name="layout" :value="l" :checked="view.settings.home_layout === l" @change="(e) => layout(l, e)" />
               <span class="grow">{{ t('layout.' + l) }}<small>{{ t(`layout.${l}.hint`) }}</small></span><span class="rd"></span>
             </label>
           </div>

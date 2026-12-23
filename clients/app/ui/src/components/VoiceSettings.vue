@@ -4,6 +4,7 @@ import type { Api } from '../api'
 import { format, t } from '../i18n'
 import { comboFromEvent } from '../shortcut'
 import type { SettingsView, SpeechProgress, SpeechStatus } from '../types'
+import ConfirmRemove from './ConfirmRemove.vue'
 import KeyField from './KeyField.vue'
 import Kbd from './Kbd.vue'
 import SelectMenu from './SelectMenu.vue'
@@ -100,6 +101,8 @@ async function remove(model: string) {
     problem.value = String(e)
   }
   await refresh()
+  await nextTick()
+  if (document.activeElement === document.body) document.querySelector<HTMLElement>(`[data-model="${model}"] button`)?.focus()
 }
 function onSpeech(p: SpeechProgress) {
   if (p.state === 'progress') {
@@ -167,10 +170,10 @@ onBeforeUnmount(() => {
       <li v-for="[id] in speech.models" :key="id" class="opt" :data-model="id">
         <span class="grow">{{ NAMES[id] ?? id }}<small>{{ t('stt.about.' + id.replace(':', '-')) }}</small><small>{{ state(id) }}</small></span>
         <button v-if="id in progress" type="button" class="btn" data-action="cancel" @click="api.speechCancel()">{{ t('stt.cancel') }}</button>
-        <button v-else-if="!ready(id)" type="button" class="btn" data-action="download" @click="download(id)">{{ t('stt.download') }}</button>
+        <button v-else-if="!ready(id)" type="button" class="btn" :aria-label="`${t('stt.download')}: ${NAMES[id] ?? id}`" data-action="download" @click="download(id)">{{ t('stt.download') }}</button>
         <template v-else>
-          <button v-if="s.stt !== id" type="button" class="btn" data-action="use" @click="emit('set', { stt: id })">{{ t('stt.use') }}</button>
-          <button type="button" class="btn quiet" data-action="remove" @click="remove(id)">{{ t('stt.remove') }}</button>
+          <button v-if="s.stt !== id" type="button" class="btn" :aria-label="`${t('stt.use')}: ${NAMES[id] ?? id}`" data-action="use" @click="emit('set', { stt: id })">{{ t('stt.use') }}</button>
+          <ConfirmRemove data-action="remove" :label="t('stt.remove')" :name="`${t('stt.remove')}: ${NAMES[id] ?? id}`" :question="t('stt.remove.ask')" @yes="remove(id)" />
         </template>
       </li>
     </ul>

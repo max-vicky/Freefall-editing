@@ -110,6 +110,7 @@
   "stt.download": "Downloaden",
   "stt.cancel": "Annuleren",
   "stt.remove": "Verwijderen",
+  "stt.remove.ask": "Om het weer te gebruiken moet je het opnieuw downloaden.",
   "stt.use": "Gebruiken",
   "stt.ready": "Gedownload",
   "stt.missing": "Niet gedownload",
