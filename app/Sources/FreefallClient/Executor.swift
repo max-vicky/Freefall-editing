@@ -233,6 +233,14 @@ public final class Executor {
             return Apps.find(name)?.processIdentifier
         }
         if let p = point, let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }
+        if let path = launchingPath {
+            // A Background `open` of an app still launching: its keys wait for
+            // it, and never go to the app used before or the one in front.
+            guard let pid = waitRunning(path) else { return nil }
+            launchingPath = nil
+            lastPID = pid
+            return pid
+        }
         if let last = lastPID { return last }
         if let f = Apps.frontmost?.processIdentifier, f != ownPID { return f }
         return nil
@@ -244,7 +252,9 @@ public final class Executor {
     /// the confirmation pill.
     var injected = InjectedInput.shared
 
-    public func execute(_ cmd: Command, mapping: Mapping?) -> ExecOutcome {
+    /// `confirmed`: the user said yes to this line (`WireCommand.confirmed`).
+    /// Without it, typing into a password field is refused (`secure_field`).
+    public func execute(_ cmd: Command, mapping: Mapping?, confirmed: Bool = false) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -267,6 +277,9 @@ public final class Executor {
         }
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
+        }
+        if !confirmed, mode == .background || mode == .drive, Self.goesToFocusedField(cmd), typesIntoSecureField() {
+            return Self.secureFieldRefusal
         }
         if case .open(let name) = cmd { return open(name) }
         // The picture travels with the wire command; the session calls copyPicture.
@@ -424,6 +437,7 @@ public final class Executor {
             return fail("target_changed")
         }
         lastPID = pid
+        launchingPath = nil  // a click on another app names where keys go now
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
         }
@@ -798,9 +812,20 @@ public final class Executor {
         // The app just opened is now the one that receives pointless commands
         // (keys, typing) until a click names another.
         if mode == .background, held.isEmpty {
+            launchingPath = nil
             switch target {
             case .app(let path):
-                if let pid = runningPID(path) { lastPID = pid }
+                // NSWorkspace's list of running apps catches up on the main
+                // run loop, after the launch completes: an app that was not
+                // running can be missing from it here. Keys then went to the
+                // app in front ("open calculator and add 2 and 2" typed into
+                // Finder, public benchmark). Its keys wait for it instead.
+                if let pid = runningPID(path) {
+                    lastPID = pid
+                } else {
+                    lastPID = nil
+                    launchingPath = path
+                }
             case .link(let url, let browser):
                 // A following key must not go to the app used before the link.
                 lastPID = (browser ?? defaultHandler(url)).flatMap { runningPID($0.path) }
@@ -849,6 +874,22 @@ public final class Executor {
         return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url }?.processIdentifier
     }
 
+    /// The app a Background `open` launched that was not in the running list
+    /// yet (bundle path); nil once found, or after a click names another app.
+    public private(set) var launchingPath: String?
+    /// How long a key line waits for that app to appear. Replaceable in tests.
+    public var launchWait: TimeInterval = 2.0
+
+    /// `runningPID(path)`, asked again every 50 ms for up to `launchWait`.
+    func waitRunning(_ path: String) -> pid_t? {
+        let deadline = Date().addingTimeInterval(launchWait)
+        while true {
+            if let pid = runningPID(path) { return pid }
+            if Date() >= deadline { return nil }
+            usleep(50_000)
+        }
+    }
+
     // MARK: element commands (press #N, type #N "...", focus #N)
 
     /// Act on an element of an `ax.elements` table. Refuses an element that
@@ -862,7 +903,7 @@ public final class Executor {
     /// refuse with `ax_focus_failed` instead, so the brain checks the line
     /// the normal way before it is sent again.
     public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?,
-                               axOnly: Bool = false) -> ExecOutcome {
+                               axOnly: Bool = false, confirmed: Bool = false) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -924,6 +965,7 @@ public final class Executor {
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
+            if !confirmed, Self.mayBeSecure(node) { return Self.secureFieldRefusal }
             if let selection {
                 var out = replaceSelection(selection, text: text, pid: pid, requested: node, planned: [])
                 if out.ok { out.cursor = center }
@@ -937,6 +979,85 @@ public final class Executor {
         default:
             return fail("bad_command: not an element command")
         }
+    }
+
+    /// Typing, or Return or Space, into a password field without the user's
+    /// yes on that line. Nothing is posted; the brain asks and sends the line
+    /// again with `confirmed`.
+    public static let secureFieldRefusal = ExecOutcome(ok: false, error: "secure_field", via: "none",
+                                                       observed: ["detail": "the focused field is a password field or could not be read; nothing was posted"])
+
+    /// Lines that put keys into the focused field: typing, Return with any
+    /// modifiers (Cmd+Return can submit a form too), and Space with Shift at
+    /// most, pressed or held (Space presses what has focus; Cmd+Space and
+    /// Control+Space are system shortcuts, checked by the brain's gate).
+    static func goesToFocusedField(_ cmd: Command) -> Bool {
+        func name(_ key: String) -> String { Keys.normalize(key) ?? key }
+        switch cmd {
+        case .type: return true
+        case .press(let keys):
+            let names = keys.map(name)
+            return names.contains("return") || (names.contains("space") && names.allSatisfy { $0 == "space" || $0 == "shift" })
+        case .hold(let key): return ["return", "space"].contains(name(key))
+        default: return false
+        }
+    }
+
+    /// Whether those keys may land in a password field: the focused element
+    /// of the app keys go to (the target app in Background, the frontmost
+    /// app in Drive) is one or cannot be read, or the last background click
+    /// focused one. Only the role is read, never a value.
+    /// Replaceable in tests.
+    public lazy var typesIntoSecureField: () -> Bool = { [unowned self] in self.focusIsSecure() }
+
+    func focusIsSecure() -> Bool {
+        let pid: pid_t? = mode == .drive ? (targetApp.flatMap { Apps.find($0)?.processIdentifier } ?? frontmostPID())
+                                         : targetPID(at: nil)
+        let lastSecure = pid.map { p in lastFocused.map { $0.pid == p && $0.isSecure } ?? false } ?? false
+        return Self.secureOrUnread(pid: pid, lastSecure: lastSecure, read: { p in
+            SecureFieldMask.enableManualAccessibility(pid: p)  // Electron apps list their fields only then
+            return SecureFieldMask.focusedField(.app(p), Self.focusAX)
+        }, pageClean: { SecureFieldMask.checkRememberedPage($0) == .clean })
+    }
+
+    /// The capture's AX reads with the executor's longer timeout (0.2 s):
+    /// a read that times out refuses, so a slow app should get the time.
+    static let focusAX: SecureFieldMask.AXOps<AXUIElement> = {
+        var ax = SecureFieldMask.liveAX
+        ax.setTimeout = { AXUIElementSetMessagingTimeout($0, 0.2) }
+        return ax
+    }()
+
+    /// Fails closed (found in review): only a read that
+    /// finds the focus on a field that is not a password field, or nothing
+    /// focused, lets keys go without a yes. No app to read, an AX error or
+    /// timeout, a page that does not say where its focus is, or a password
+    /// field without bounds all count as a password field.
+    ///
+    /// A web page that does not say where its focus is counts as clean only
+    /// when a check of that whole page finds no password field in it (the
+    /// frame mask's own check, `SecureFieldMask.checkPage`). A review
+    /// of this rule found Space and Return on a page body asking twice per
+    /// message. A page whose content is hidden still refuses.
+    static func secureOrUnread(pid: pid_t?, lastSecure: Bool,
+                               read: (pid_t) -> SecureFieldMask.FocusedField,
+                               pageClean: (Int) -> Bool = { _ in false }) -> Bool {
+        guard let pid else { return true }
+        if lastSecure { return true }
+        switch read(pid) {
+        case .none: return false
+        case .webArea(let page): return !pageClean(page)
+        default: return true
+        }
+    }
+
+    /// The same for an element of the table (`type #N`): a password field,
+    /// or one whose role cannot be read.
+    static func mayBeSecure(_ node: AXNode) -> Bool {
+        let ax = focusAX
+        ax.setTimeout(node.element)
+        return SecureFieldMask.classify(focus: .value(node.element), role: ax.role, subrole: ax.subrole,
+                                        frame: ax.frame) != .none
     }
 
     /// `type #N`: focus the field (or click it), insert the text through AX,
