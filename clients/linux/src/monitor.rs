@@ -54,6 +54,33 @@ pub fn is_xtest_device(name: &str) -> bool {
 /// Shortcut id bound through the GlobalShortcuts portal.
 pub const STOP_SHORTCUT_ID: &str = "freefall-stop";
 pub const STOP_SHORTCUT_TRIGGER: &str = "LOGO+Escape";
+/// GNOME keeps Super+Esc for itself (`restore-shortcuts` in
+/// org.gnome.mutter.wayland.keybindings), so it gets other keys (#820). Only
+/// GNOME does: on KDE, Ctrl+Super+Esc is the default for killing a window.
+pub const GNOME_STOP_SHORTCUT_TRIGGER: &str = "CTRL+LOGO+Escape";
+
+/// Whether `XDG_CURRENT_DESKTOP` (a colon-separated list) names GNOME.
+pub fn is_gnome(current_desktop: Option<&str>) -> bool {
+    current_desktop.is_some_and(|d| d.split(':').any(|name| name.eq_ignore_ascii_case("GNOME")))
+}
+
+/// The keys to ask the compositor for.
+pub fn stop_shortcut_trigger(gnome: bool) -> &'static str {
+    if gnome {
+        GNOME_STOP_SHORTCUT_TRIGGER
+    } else {
+        STOP_SHORTCUT_TRIGGER
+    }
+}
+
+/// Whether GNOME's `trigger_description` (such as "Press <Super>Escape", with
+/// the words around the keys translated) is plain Super+Esc.
+fn is_super_escape(trigger: &str) -> bool {
+    trigger
+        .find('<')
+        .and_then(|at| trigger[at..].split_whitespace().next())
+        .is_some_and(|keys| keys.eq_ignore_ascii_case("<Super>Escape"))
+}
 
 /// What the OS side sends to the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,13 +98,24 @@ pub fn shortcut_activated(id: &str) -> Option<Signal> {
 
 /// The stop shortcut only counts when the compositor says which keys trigger
 /// it (`trigger_description` from BindShortcuts): a binding the user never
-/// confirmed, or one with no keys, is no way to stop the agent.
-pub fn bound_trigger(shortcuts: &[(String, String)]) -> Result<String, String> {
-    shortcuts
+/// confirmed, or one with no keys, is no way to stop the agent. Neither is
+/// Super+Esc on GNOME: the portal reports it as bound (GNOME 49 and later),
+/// but GNOME Shell refuses the grab and the shortcut never fires (#820). GNOME
+/// keeps the keys the user once confirmed, so an old binding can still name it.
+pub fn bound_trigger(shortcuts: &[(String, String)], gnome: bool) -> Result<String, String> {
+    let trigger = shortcuts
         .iter()
         .find(|(id, trigger)| id == STOP_SHORTCUT_ID && !trigger.trim().is_empty())
         .map(|(_, trigger)| trigger.trim().to_string())
-        .ok_or_else(|| "the compositor bound no keys to the stop shortcut".into())
+        .ok_or("the compositor bound no keys to the stop shortcut")?;
+    if gnome && is_super_escape(&trigger) {
+        return Err(
+            "the stop shortcut is set to Super+Esc, which GNOME keeps for itself, so it would not stop anything: \
+             choose other keys for Freefall's shortcut in GNOME Settings, for example Ctrl+Super+Esc"
+                .into(),
+        );
+    }
+    Ok(trigger)
 }
 
 /// The app id Freefall registers with the portal before binding the stop
@@ -422,11 +460,40 @@ mod tests {
     fn the_stop_shortcut_needs_keys_the_compositor_bound() {
         let s = |id: &str, t: &str| (id.to_string(), t.to_string());
         assert_eq!(
-            bound_trigger(&[s(STOP_SHORTCUT_ID, "Super+Escape")]),
+            bound_trigger(&[s(STOP_SHORTCUT_ID, "Super+Escape")], false),
             Ok("Super+Escape".into())
         );
-        assert!(bound_trigger(&[s(STOP_SHORTCUT_ID, "  ")]).is_err());
-        assert!(bound_trigger(&[s("other", "Ctrl+Q")]).is_err());
-        assert!(bound_trigger(&[]).is_err());
+        for gnome in [false, true] {
+            assert!(bound_trigger(&[s(STOP_SHORTCUT_ID, "  ")], gnome).is_err());
+            assert!(bound_trigger(&[s("other", "Ctrl+Q")], gnome).is_err());
+            assert!(bound_trigger(&[], gnome).is_err());
+        }
+    }
+
+    #[test]
+    fn gnome_is_asked_for_keys_it_does_not_keep_for_itself() {
+        // #820: Super+Esc is GNOME's own restore-shortcuts key.
+        for desktop in ["GNOME", "ubuntu:GNOME", "GNOME-Classic:GNOME"] {
+            assert!(is_gnome(Some(desktop)), "{desktop}");
+        }
+        for desktop in [None, Some(""), Some("KDE"), Some("Hyprland"), Some("X-NotGNOME")] {
+            assert!(!is_gnome(desktop), "{desktop:?}");
+        }
+        assert_eq!(stop_shortcut_trigger(true), "CTRL+LOGO+Escape");
+        assert_eq!(stop_shortcut_trigger(false), "LOGO+Escape");
+    }
+
+    #[test]
+    fn super_escape_on_gnome_is_no_way_to_stop() {
+        // What GNOME 51 answers for a key its shell refused to grab (#820).
+        let bound = |t: &str, gnome| bound_trigger(&[(STOP_SHORTCUT_ID.to_string(), t.to_string())], gnome);
+        for dead in ["Press <Super>Escape", "<Super>Escape", "<super>escape dr\u{fc}cken"] {
+            let e = bound(dead, true).unwrap_err();
+            assert!(e.contains("Super+Esc") && e.contains("Ctrl+Super+Esc"), "{e}");
+            assert!(bound(dead, false).is_ok(), "only GNOME keeps it: {dead}");
+        }
+        for live in ["Press <Control><Super>Escape", "Press <Super>F12", "Press Pause"] {
+            assert_eq!(bound(live, true), Ok(live.into()));
+        }
     }
 }

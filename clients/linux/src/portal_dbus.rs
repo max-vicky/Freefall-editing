@@ -564,13 +564,14 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<String, Str
         )
         .map(|_| ())
         .map_err(e);
+    let gnome = monitor::is_gnome(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref());
     let session = p.create_session(GS)?;
     let token = p.token();
     let mut o = Options::new();
     o.insert("handle_token", Value::from(token.as_str()));
     let mut props: HashMap<&str, Value> = HashMap::new();
     props.insert("description", Value::from("Stop Freefall (everything it is doing)"));
-    props.insert("preferred_trigger", Value::from(monitor::STOP_SHORTCUT_TRIGGER));
+    props.insert("preferred_trigger", Value::from(monitor::stop_shortcut_trigger(gnome)));
     let shortcuts = vec![(monitor::STOP_SHORTCUT_ID, props)];
     let results = p
         .request(
@@ -582,7 +583,7 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<String, Str
         .map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
     // Only a shortcut the compositor bound to real keys can stop the agent.
     let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
-    let keys = monitor::bound_trigger(&bound).map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
+    let keys = monitor::bound_trigger(&bound, gnome).map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
     let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&p.conn)
         .destination(DESTINATION)
         .map_err(e)?
