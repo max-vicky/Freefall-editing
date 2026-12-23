@@ -728,9 +728,11 @@ public final class ClientSession {
         guard connection.isOpen, mayTalk else { return }
         lastCaptureFailure = nil
         var f = f
-        if !redactedLoginRects.isEmpty,
-           let masked = ScreenCapturer.redactedJPEG(f.jpeg, globalRects: redactedLoginRects, mapping: f.mapping,
-                                                   quality: config.capture.jpegQuality) {
+        if !redactedLoginRects.isEmpty {
+            // Fail closed: without a frame we can mask, sending the original
+            // would leak the filled login fields to the model.
+            guard let masked = ScreenCapturer.redactedJPEG(f.jpeg, globalRects: redactedLoginRects, mapping: f.mapping,
+                                                           quality: config.capture.jpegQuality) else { return }
             f.jpeg = masked
         }
         lastFrameSeq = max(lastFrameSeq, f.seq)
@@ -1313,7 +1315,7 @@ public final class ClientSession {
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             backend.isCancelled = { [weak self] in self?.generation != ticket }
-            let out = backend.execute(command, mapping: mapping)
+            let out = backend.execute(command, mapping: mapping, confirmed: cmd.confirmed == true)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)
@@ -1339,7 +1341,7 @@ public final class ClientSession {
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
-                                             axOnly: cmd.ax_only == true)
+                                             axOnly: cmd.ax_only == true, confirmed: cmd.confirmed == true)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 if out.ok, case .draw(let d) = command, let area = out.area {
