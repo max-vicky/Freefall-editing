@@ -83,13 +83,18 @@ final class Mimic: NSObject, ObservableObject, NSWindowDelegate {
         present()
     }
     func readLibrary() {
-        if FileManager.default.fileExists(atPath: file.path) {
-            do {
-                let saved = try JSONDecoder().decode([MimicRecipe].self, from: Data(contentsOf: file))
-                guard saved.allSatisfy({ $0.valid }) else { throw CocoaError(.fileReadCorruptFile) }
-                library = saved
-            } catch { readable = false; message = "Bibliothèque illisible. Le fichier existant est protégé." }
+        // Decided again at each read: a repaired or removed file unlocks saving.
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            readable = true
+            library = []
+            return
         }
+        do {
+            let saved = try JSONDecoder().decode([MimicRecipe].self, from: Data(contentsOf: file))
+            guard saved.allSatisfy({ $0.valid }) else { throw CocoaError(.fileReadCorruptFile) }
+            library = saved
+            readable = true
+        } catch { readable = false; message = "Bibliothèque illisible. Le fichier existant est protégé." }
     }
     private func present() {
         let p = NSPanel(contentRect: NSRect(x: 0,y: 0,width: 410,height: 610),
@@ -285,6 +290,7 @@ final class Mimic: NSObject, ObservableObject, NSWindowDelegate {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastAction >= 0.45 else { return }
         lastAction = now
+        work?.cancel(); work = nil  // never two pending steps, whoever called next()
         let step = steps[index]
         if exercise, step.role == "exercise", Self.keys.contains(step.label) { calculate(step.label) }
         else {

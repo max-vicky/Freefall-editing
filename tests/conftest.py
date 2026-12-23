@@ -105,7 +105,7 @@ def _no_installed_freefall_app(tmp_path_factory: pytest.TempPathFactory, monkeyp
     from freefall import app_status
 
     home = tmp_path_factory.mktemp("app-home")
-    monkeypatch.setattr(app_status, "APP_PLACES", (home / "Applications/Freefall.app",))
+    monkeypatch.setattr(app_status, "APP_PLACES", (home / "Applications/KOREV Vox.app",))
     real_check = app_status.check
     monkeypatch.setattr(app_status, "check", lambda home_=None, now=None: real_check(home_ or home, now))
 

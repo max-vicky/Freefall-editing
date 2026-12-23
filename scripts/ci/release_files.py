@@ -14,7 +14,7 @@ import hashlib
 import sys
 from pathlib import Path
 
-INSTALLERS = ("Freefall-macOS.dmg", "Freefall-linux-x86_64.AppImage", "Freefall-windows-x64.msi")
+INSTALLERS = ("KOREV-Vox-macOS.dmg", "KOREV-Vox-linux-x86_64.AppImage", "KOREV-Vox-windows-x64.msi")
 ALLOWED = frozenset(INSTALLERS + ("freefall.rb", "freefall-sbom.spdx.json", "SHA256SUMS"))
 
 

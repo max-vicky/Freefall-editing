@@ -73,12 +73,7 @@ final class UpdateController: NSObject {
     /// queued or running, a key or button held down. A task counts only while
     /// connected and only in this brain session: an earlier session that quit
     /// mid-task leaves its record "active" in history for good.
-    var taskRunning: Bool {
-        let activeTask = state.status == .connected && state.brainSession != nil
-            && TaskBook.activeIndex(session: state.brainSession, in: state.tasks) != nil
-        return activeTask || state.menuBarActivity.isActive || state.overlay.model.confirm != nil
-            || !state.pendingText.isEmpty || state.session?.inputUnfinished == true
-    }
+    var taskRunning: Bool { state.taskUnderWay }
 
     func runner() -> UpdateCheck.Runner? {
         guard let cmd = try? BrainLaunch.pythonCommand(
