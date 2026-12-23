@@ -15,6 +15,8 @@ public enum Disclosure {
         case "anthropic", "claude": return "Anthropic"
         case "gemini", "google", "gemini-live", "gemini-duplex", "gemini-computer-use": return "Google"
         case "deepseek": return "DeepSeek"
+        case "magpie": return "Magpie and its upstream model"
+        case "cc-switch": return "CC Switch and its upstream model"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
         case "vercel": return "Vercel"
         case "groq": return "Groq"  // speech-to-text
@@ -74,14 +76,16 @@ public enum Disclosure {
     /// model the brain runs, a server at a loopback address). A vendor this
     /// list does not know is named by its own id, never left out.
     /// `baseURL`: a self-hosted vendor's address as the brain reads it.
-    public static func recipient(spec: String?, baseURL: (String) -> String? = { _ in nil }) -> String? {
+    public static func recipient(spec: String?, baseURL: (String) -> String? = { _ in nil },
+                                 gateway: GatewayPlanner.Profile? = nil) -> String? {
         guard let raw = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         if raw == unknownSpeechSpec { return "an unknown speech-to-text service" }
         let parts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         let vendor = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
         let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
         if offlineSpecs.contains(vendor) { return nil }
-        if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL) }  // structured:<provider spec>
+        if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL, gateway: gateway) }
+        if let gateway, gateway.gateway.vendor == vendor { return gateway.recipient }
         if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
         if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
         guard let company = company(vendor: vendor) else { return vendor }
@@ -108,17 +112,18 @@ public enum Disclosure {
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
                                   localBaseURL: String? = nil, voiceLocal: Bool = false,
                                   decider: String? = nil,
-                                  brainSpecs: [String] = [], baseURL: (String) -> String? = { _ in nil }) -> [String] {
+                                  brainSpecs: [String] = [], baseURL: (String) -> String? = { _ in nil },
+                                  gateway: GatewayPlanner.Profile? = nil) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
-        add(plannerName(provider: provider, model: model))
+        add(gateway?.recipient ?? plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
         add(deciderCompany(decider))
         if openAIKey { add("OpenAI") }
-        brainSpecs.forEach { add(recipient(spec: $0, baseURL: baseURL)) }
+        brainSpecs.forEach { add(recipient(spec: $0, baseURL: baseURL, gateway: gateway)) }
         return out
     }
 

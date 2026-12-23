@@ -179,8 +179,10 @@ struct SettingsView: View {
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                        if let gateway = state.selectedGateway { Text(gateway.rawValue).tag(gateway.rawValue) }
                     }.labelsHidden().frame(width: 110)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                        .disabled(state.selectedGateway != nil)
                         .onSubmit { state.brainSettingsChanged() }
                 }
             }
@@ -210,6 +212,7 @@ struct SettingsView: View {
     var models: some View {
         Form {
             brainSection
+            GatewaySetupSection(state: state)
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }

@@ -13,6 +13,8 @@ public struct SessionConfig {
     /// before anything else leaves the app. nil for any other brain: there
     /// the brain's own settings decide and this client can only be stricter.
     public var ownerToken: String?
+    /// The exact model checked in Settings for an app-managed gateway.
+    public var expectedPlanner: String?
     public var targetApp: String?
     /// `screen` (default): stream the whole display. `app`: Private mode.
     public var captureMode: CaptureMode = .defaultMode
@@ -192,7 +194,7 @@ public final class ClientSession {
     /// run. With an owner token only once the brain proved it; a brain the
     /// user chose (no token) as before, though capture still waits for
     /// session.created.
-    var mayTalk: Bool { brainVerified || config.ownerToken == nil }
+    var mayTalk: Bool { brainVerified || (config.ownerToken == nil && config.expectedPlanner == nil) }
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
@@ -382,17 +384,17 @@ public final class ClientSession {
                 return false
             }
         }
-        brainVerified = true
-        if config.captureEnabled {
-            startCapture()
-        } else if config.blankFrames {
-            startBlankFrames()
+        if let planner = config.expectedPlanner, c.provider != planner {
+            events.disconnected(Self.unexpectedPlanner)
+            close()
+            return false
         }
-        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+        brainVerified = true
         return true
     }
 
     public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it."
+    public static let unexpectedPlanner = "The brain did not confirm the checked gateway model. Check the model again in Settings > Models."
 
     /// A capturer for this session. A restart (Private mode retry) continues
     /// the numbering: the brain refuses a frame whose seq is not above the
@@ -895,11 +897,20 @@ public final class ClientSession {
         guard mayTalk || env.type == EventType.sessionCreated else { return }
         switch env.type {
         case EventType.sessionCreated:
-            guard !brainVerified else { return }  // one per session
+            guard !brainVerified, !stopped else { return }  // one per session
             if let c = try? env.payload(SessionCreated.self), created(c) {
                 sessionID = c.session
                 seenCmds.reset()  // a new session numbers its commands from 1 again
+                // The app can close here if the brain reports an unaccepted
+                // recipient. Start neither frames nor state until that check.
                 events.connected(c)
+                guard !stopped else { return }
+                if config.captureEnabled {
+                    startCapture()
+                } else if config.blankFrames {
+                    startBlankFrames()
+                }
+                stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
             }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {

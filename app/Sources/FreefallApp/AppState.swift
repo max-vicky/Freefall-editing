@@ -550,7 +550,10 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
+            + (brainGatewayProfile?.portArguments ?? [])
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -584,7 +587,7 @@ final class AppState: ObservableObject {
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
-                              baseURL: { self.brainBaseURL(vendor: $0) })
+                              baseURL: { self.brainBaseURL(vendor: $0) }, gateway: gatewayProfile)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -615,7 +618,7 @@ final class AppState: ObservableObject {
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        gatewayProfile?.recipient ?? Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
     }
 
     var disclosureText: String {
@@ -769,6 +772,14 @@ final class AppState: ObservableObject {
             failPending("The first look needs Freefall to start its own brain on this Mac (Settings > Brain).")
             return
         }
+        if !firstLook, selectedGateway != nil, !canUseGateway || gatewayProfile == nil {
+            let why = gatewayProfile == nil ? "Check the gateway model in Settings > Models." : Self.gatewayBrainRequired
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            endLiveWithoutSession()
+            return
+        }
         status = .connecting
         guard autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil else {
             brainNote = brain.running ? nil : externalBrainNote  // keys are never pushed to a brain we did not start
@@ -812,8 +823,15 @@ final class AppState: ObservableObject {
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
         let accounts = self.brainAccounts
         let read = self.brainKeys
+        let gatewayAccount = self.brainGatewayProfile?.tokenAccount
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          keys: {
+            var keys = read(accounts)
+            if let account = gatewayAccount, let token = read([account])[account] {
+                keys[GatewayPlanner.magpieTokenEnvironment] = token
+            }
+            return keys
+        }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -876,6 +894,43 @@ final class AppState: ObservableObject {
         applyBrainSettings()
     }
 
+    static let gatewayBrainRequired = "Set a local ws:// Brain address and turn on Start the brain automatically in Settings > Models."
+    var canUseGateway: Bool {
+        guard autoStartBrain, let url = BrainLaunch.sessionURL(brainURL), url.scheme == "ws" else { return false }
+        return BrainLaunch.localEndpoint(url.absoluteString) != nil
+    }
+    var selectedGateway: GatewayPlanner? { GatewayPlanner(rawValue: provider) }
+    var gatewayProfile: GatewayPlanner.Profile? {
+        selectedGateway.flatMap { GatewayPlanner.Profile(gateway: $0, model: model, port: $0.port(in: defaults)) }
+    }
+    private var brainGatewayProfile: GatewayPlanner.Profile? { firstLook ? nil : gatewayProfile }
+
+    func gatewayPort(_ gateway: GatewayPlanner) -> Int { gateway.port(in: defaults) }
+
+    /// Apply only the endpoint, model and credential used for the passing check.
+    /// The real-screen run still goes through the existing recipient disclosure.
+    func startGatewayDryRun(_ profile: GatewayPlanner.Profile, token: String?, replacingToken: Bool,
+                            save: (String, String) -> Bool = { KeychainStore.save($0, account: $1) }) -> String? {
+        guard canUseGateway else { return Self.gatewayBrainRequired }
+        guard current == nil, !listening, !firstLook else { return "Finish the current task or voice request before starting the dry run." }
+        if let account = profile.tokenAccount {
+            if replacingToken, let token {
+                guard save(token, account) else { return "Could not save the gateway token to the Keychain." }
+            } else if brainKeys([account])[account] != token {
+                return "The saved gateway token changed. Check the model again."
+            }
+        }
+        wantsLive = false
+        endLive(notify: true)
+        defaults.set(profile.port, forKey: profile.gateway.portSetting)
+        providerPickedForMe = false
+        provider = profile.gateway.rawValue
+        model = profile.model
+        mode = .dryRun
+        runDemo()
+        return nil
+    }
+
     func failPending(_ why: String) {
         pendingText.removeAll()
         if firstLook {
@@ -912,6 +967,7 @@ final class AppState: ObservableObject {
             cfg.brainURL = url
         }
         cfg.mode = effectiveMode
+        cfg.expectedPlanner = brainGatewayProfile?.spec
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app

@@ -272,7 +272,11 @@ public enum BrainLaunch {
     }
 
     public static func provider(named name: String) -> Provider {
-        providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
+        if let gateway = GatewayPlanner.allCases.first(where: { $0.rawValue.lowercased() == name.lowercased() }) {
+            return Provider(name: gateway.rawValue, vendor: gateway.vendor, keyAccount: nil,
+                            defaultModel: gateway.defaultModel, keyHint: "Set up this gateway in Settings > Models")
+        }
+        return providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
     }
 
     /// What to run once before the Local model works: the exact `ollama pull`
@@ -407,11 +411,14 @@ public enum BrainLaunch {
     /// recorded venv Python, then the venv next to the app, then `uv run` in
     /// the repo. `exists` is injected for tests. The model goes as
     /// `--app-provider`: a model the user's config file names for the same
-    /// service wins over the app's default (public #1276).
+    /// service wins over the app's default (public #1276). A checked gateway
+    /// selection uses `--provider`, so the exact model tested in Settings wins.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
                                exists: (String) -> Bool) throws -> Command {
-        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--app-provider", providerSpec]
+        let vendor = String(providerSpec.prefix(while: { $0 != ":" }))
+        let providerFlag = GatewayPlanner(vendor: vendor) == nil ? "--app-provider" : "--provider"
+        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), providerFlag, providerSpec]
             + extraArguments
         return try pythonCommand(serve, install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
                                  exists: exists)

@@ -18,6 +18,7 @@ from typing import TextIO
 
 from . import __version__, app_status
 from .config import Config, ConfigError, load_config, split_spec
+from .types import Frame
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -26,6 +27,12 @@ DEFAULT_PING_MODELS = {
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
     "deepseek": "deepseek:deepseek-flash",
 }
+
+# Image input alone is insufficient: some adapters turn replies into desktop
+# commands, open a realtime session, or replay a script.
+IMAGE_PING_ADAPTERS = frozenset(
+    {"anthropic", "deepseek", "gateway", "gemini", "openai_compatible", "openai_responses", "openrouter", "vercel"}
+)
 
 
 # --------------------------------------------------------------------- helpers
@@ -89,6 +96,7 @@ def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
 def _config_from_args(args) -> Config:
     overrides = {
         "provider": getattr(args, "provider", None),
+        "gateway_port": getattr(args, "gateway_port", None),
         "decider": getattr(args, "decider", None),
         "max_turns": getattr(args, "max_turns", None),
         "fps": getattr(args, "fps", None),
@@ -126,6 +134,8 @@ def _key_vendor(spec: str) -> str | None:
         "lmstudio",
         "vllm",
         "openai-compatible",
+        "magpie",
+        "cc-switch",
         "whisper-local",
         "chatgpt",
         "codex",
@@ -286,25 +296,51 @@ def _ping_specs(cfg: Config) -> list[str]:
     ]
 
 
-async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
-    from .providers import get_provider
+async def _ping(spec: str, cfg: Config, *, image: bool = False) -> tuple[bool, str]:
+    from .providers import VENDORS, get_provider
     from .providers.base import Message
 
+    vendor, _ = split_spec(spec)
+    if image and VENDORS.get(vendor) not in IMAGE_PING_ADAPTERS:
+        return False, "FAIL image ping is unsupported for this adapter; choose a model that streams plain text replies"
     try:
         p = get_provider(spec, cfg)
+        images: tuple[Frame, ...] = ()
+        expected = None
+        prompt = "Reply with the single word: ok"
+        max_tokens = 20
+        if image:
+            from .providers import vision_probe
+
+            if not p.supports_images:
+                return False, "FAIL this provider adapter does not support images"
+            frame, expected = vision_probe.challenge()
+            images = (frame,)
+            prompt = vision_probe.PROMPT
+            max_tokens = 128
         t0 = time.perf_counter()
         first = None
         text = ""
-        async for chunk in p.stream([Message("user", "Reply with the single word: ok")], max_tokens=20):
+        async for chunk in p.stream([Message("user", prompt)], images=images, max_tokens=max_tokens):
             if first is None:
                 first = (time.perf_counter() - t0) * 1000
             text += chunk
         total = (time.perf_counter() - t0) * 1000
         if not text.strip():
-            return False, "FAIL no text returned within the 20-token ping limit"
+            return False, f"FAIL no text returned within the {max_tokens}-token ping limit"
+        if expected is not None and not vision_probe.matches(text, expected):
+            return False, "FAIL reply did not identify the colors in the synthetic image"
         return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
     except Exception as exc:
         return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+
+
+def cmd_gateway_check(args) -> int:
+    from .providers import gateway
+
+    result = asyncio.run(gateway.check(args.provider, args.gateway_port))
+    print(json.dumps({"result": result}))
+    return 0 if result == "ready" else 1
 
 
 def _is_loopback(url: str) -> bool:
@@ -762,6 +798,9 @@ def _port_open(host: str, port: int) -> bool:
 
 
 def cmd_doctor(args) -> int:
+    if args.ping_image and not args.ping_spec:
+        print("error: --ping-image requires at least one --ping-spec", file=sys.stderr)
+        return 2
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
     print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for freefall run here):")
@@ -830,11 +869,12 @@ def cmd_doctor(args) -> int:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
     print_report("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"), rest="  ")
     failed_pings = []
-    if args.ping:
-        print("\nPing (tiny text requests, provider charges may apply):")
+    if args.ping or args.ping_spec:
+        request = "synthetic JPEG requests" if args.ping_image else "tiny text requests"
+        print(f"\nPing ({request}, provider charges may apply):")
         specs = args.ping_spec or _ping_specs(cfg)
         for spec in specs:
-            ok, message = asyncio.run(_ping(spec, cfg))
+            ok, message = asyncio.run(_ping(spec, cfg, image=args.ping_image))
             print(f"  {spec:<40} {message}")
             if not ok:
                 failed_pings.append(spec)
@@ -1499,10 +1539,16 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("doctor", help="check permissions, keys and providers")
     common(d)
     d.add_argument("--ping", action="store_true", help="send a tiny request to each provider with a key")
-    d.add_argument("--ping-spec", action="append", help="provider spec to ping (repeatable)")
+    d.add_argument("--ping-spec", action="append", help="ping only this provider spec (repeatable)")
+    d.add_argument("--ping-image", action="store_true", help="ping with a synthetic JPEG (requires --ping-spec)")
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.set_defaults(func=cmd_doctor)
+
+    gateway = sub.add_parser("gateway-check", help="check a local gateway planner with a synthetic JPEG")
+    gateway.add_argument("--provider", required=True, help="magpie:<model> or cc-switch:<model>")
+    gateway.add_argument("--gateway-port", type=int, default=0, help="override the gateway's loopback port")
+    gateway.set_defaults(func=cmd_gateway_check)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
     m.add_argument("--config", help="TOML config path")
@@ -1550,6 +1596,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=8765)
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
+    serve.add_argument("--gateway-port", type=int, help="override the local planner gateway's port")
     serve.add_argument(
         "--app-provider",
         metavar="SPEC",

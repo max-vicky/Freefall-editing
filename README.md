@@ -120,6 +120,13 @@ text provider and defaults for the others. To test just one model, use
 `freefall doctor --ping --ping-spec gemini:YOUR_MODEL_ID`. A ping that returns no text within
 20 tokens is inconclusive about model access and appears as a failed check.
 
+To check image input before sharing your screen, run
+`freefall doctor --ping-image --ping-spec openai-compatible:YOUR_MODEL_ID` with your endpoint configured.
+It sends a generated JPEG and expects the four colors in order as plain text. The check supports
+the Anthropic Messages, Gemini, OpenAI Responses and Chat Completions adapters (including
+OpenRouter, DeepSeek, Vercel and compatible servers). Codex/ChatGPT plan, Gemini Computer Use,
+realtime and Demo adapters are skipped before sending an image request. This request can incur charges.
+
 ## How it works
 
 <p align="center">
@@ -397,6 +404,10 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
+
+For Magpie or CC Switch on this Mac, open **Settings > Models > Local model gateway**. Keep **Start the brain automatically** on with a local Brain address. Start the gateway, choose it in Freefall and enter its model ID or alias. Magpie uses port `3425` and accepts a full model ID or `group/<name>`. For CC Switch, enable Claude Code Routing, use its model alias and port `15721`. Change the port in Freefall if your gateway uses a different one.
+
+**Check Model** sends a generated JPEG to the selected model and checks what it reads. The gateway may forward the image upstream and use model quota. After the check passes, **Start Dry-run** applies the profile and runs a real-screen preview through the usual disclosure. Any Magpie token you enter is saved to the Keychain for that port when you start the dry run.
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
