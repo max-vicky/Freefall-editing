@@ -190,6 +190,7 @@ final class AppState: ObservableObject {
     }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
+    @Published var iconOnlyWhenIdle: Bool { didSet { defaults.set(iconOnlyWhenIdle, forKey: "iconOnlyWhenIdle") } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     /// Settings > Privacy: black out password manager windows in every frame (on by default).
@@ -504,6 +505,7 @@ final class AppState: ObservableObject {
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
+        iconOnlyWhenIdle = d.bool(forKey: "iconOnlyWhenIdle")
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         hidePasswordManagers = d.object(forKey: "hidePasswordManagers") as? Bool ?? true
@@ -675,6 +677,10 @@ final class AppState: ObservableObject {
     /// since the user last agreed (nil on the first run).
     var disclosureNewLine: String? {
         consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(shownRecipients))
+    }
+
+    var showsMenuBarTitle: Bool {
+        status == .connected && (!iconOnlyWhenIdle || menuBarActivity.isActive)
     }
 
     var menuBarTitle: String {
