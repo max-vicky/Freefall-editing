@@ -16,6 +16,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import draw, instant
+from ..act.events import sync_held
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -39,6 +40,8 @@ from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
+from ..typed_text import remember as remember_typed
+from ..typed_text import scrub as scrub_typed
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
@@ -168,8 +171,9 @@ def _point(value):
 
 
 def log(line: str) -> None:
-    """One line on stderr: the app keeps the brain's stderr as brain.log."""
-    print(line, file=sys.stderr, flush=True)
+    """One line on stderr: the app keeps the brain's stderr as brain.log.
+    Typed values print as their length and kind only."""
+    print(scrub_typed(line), file=sys.stderr, flush=True)
 
 
 def slow_local_hint(cfg, platform) -> str:
@@ -224,9 +228,10 @@ def failure_message(result) -> str:
             "(for example a system shortcut, which Background and Private mode never send)"
         )
     elif result.status == "stuck":
-        # The repeat guard's reason quotes the repeated lines, which can hold
+        # The repeat guard's error quotes the repeated lines, which can hold
         # text the model typed: never echoed to the overlay, History or log.
-        text = "Stopped: the same actions kept repeating without progress"
+        # Its stuck_reason is plain words with no typed text.
+        text = "Stopped: " + (getattr(result, "stuck_reason", "") or "the same actions kept repeating without progress")
     elif result.status == "stopped":
         text = "Task stopped" + (f": {result.summary}" if result.summary and result.summary != "stopped" else "")
     else:
@@ -993,7 +998,7 @@ class Session:
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
-        sink.held.keys = list(self.state.get("held", []))
+        sync_held(sink.held, self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
@@ -1120,6 +1125,9 @@ class Session:
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
             if intent is not None:
+                if intent.kind == "type":
+                    # "type hunter2": the task title holds the value; it is stored as its length.
+                    remember_typed(intent.text)
                 return self.start_instant(text, intent, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
@@ -1241,7 +1249,11 @@ class Session:
                             if self.guard_tripped() or self.stopping:
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
-                            b = self.planning = self.brain(planning=True)
+                            replayed, b = b, self.brain(planning=True)
+                            self.planning = b
+                            # What the routine sent still counts: the planner
+                            # asks before sending again (public #95).
+                            b.carry_sends(replayed)
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)
