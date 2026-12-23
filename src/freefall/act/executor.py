@@ -17,6 +17,9 @@ from .mapping import Mapping
 INPUT_VERBS = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait"}
 
 
+PARK_IDLE_S = 1.0  # the user's own input within this long: leave the pointer alone
+
+
 def type_refusal(n: int, limit: int) -> str | None:
     """Why a type line of `n` characters is refused where one line types at
     most `limit`, else None."""
@@ -144,6 +147,21 @@ class Executor:
         if self.live and res.error:
             # The CLI reports these events as posted. Omit the unsent tail.
             del res.events[posted:]
+
+    def park_pointer(self, frame: Frame | None, idle_s: float) -> bool:
+        """Move the pointer off what the task worked on, to the right edge of
+        the display, a quarter of the way down. The corners react to a pointer
+        (hot corners, "Show desktop", a maximized window's close button). Not
+        in dry-run, after a stop, with input held, or while the user moves the
+        mouse. True when the move was posted."""
+        if not self.live or self.killswitch.stopped or frame is None or idle_s < PARK_IDLE_S:
+            return False
+        if self.held.button or self.held.keys:
+            return False
+        x, y = Mapping.for_frame(frame).to_global(frame.width - 1, frame.height // 4)
+        self.backend.post(OSEvent("mouse_move", x, y))
+        self.pointer = (x, y)
+        return True
 
     def release_all(self) -> list[OSEvent]:
         """Let go of every held key and button: Esc twice, a stop, a failed

@@ -1086,6 +1086,10 @@ async def _run_async(args, cfg: Config) -> int:
         # The planner can activate another task or finish this one explicitly.
         if result.status == "done" and (record := tasks.get(request.id)) and record.status != "done":
             tasks.done(request.id)
+        if cfg.park_pointer:
+            executor.release_all()  # a key or button still held would keep the pointer where it is
+            with brain.acting():
+                executor.park_pointer(ring.newest(), brain.user_idle() if brain.user_idle else float("inf"))
     finally:
         executor.release_all()
         capturer.stop()

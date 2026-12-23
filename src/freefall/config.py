@@ -236,6 +236,11 @@ class Config:
     # that started the brain sets it per session (public #958).
     drive_allowed: bool = False
 
+    # After a CLI task, move the pointer to the right edge of the display, so it
+    # neither covers what the task opened nor keeps a hover menu or a video's
+    # controls showing. Skipped while you use the mouse.
+    park_pointer: bool = False
+
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
     # FREEFALL_DEXTER_URL set these from the environment.
