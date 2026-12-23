@@ -4,7 +4,7 @@ import CoreMedia
 import Foundation
 import FreefallCore
 import ImageIO
-import ScreenCaptureKit
+@preconcurrency import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 /// One encoded screen frame, ready for the wire.
@@ -180,11 +180,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         try await s.startCapture()
         stream = s
         lastRegionCheck = clock.now()
-        queue.async { [self] in
-            snapshotFilter = filter
-            lastCallback = clock.now()
-            if !stopped { startWatchdog() }
-        }
+        beginWatchdog(filter: filter)
         if stopped { stop() }  // stop() raced the asynchronous start
     }
 
@@ -449,7 +445,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 let me = ProcessInfo.processInfo.processIdentifier
                 let filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me)
                 try? await s.updateContentFilter(filter)
-                self.queue.async { self.snapshotFilter = filter }  // quiet-stream snapshots see the same windows
+                self.setSnapshotFilter(filter)  // quiet-stream snapshots see the same windows
             }
         }
     }
@@ -595,6 +591,18 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.process(pb, status: nil, displayTime: nil, captured: asked)
             }
         }
+    }
+
+    private func beginWatchdog(filter: SCContentFilter) {
+        queue.async { [self] in
+            snapshotFilter = filter
+            lastCallback = clock.now()
+            if !stopped { startWatchdog() }
+        }
+    }
+
+    private func setSnapshotFilter(_ filter: SCContentFilter) {
+        queue.async { self.snapshotFilter = filter }
     }
 
     func startWatchdog() {
