@@ -446,3 +446,31 @@ def test_phone_status_and_requests_target_the_session_that_turned_pairing_on(mon
                     assert s_b.current is None and s_b.status == "Paused"
 
     asyncio.run(run())
+
+
+def test_pairing_snapshot_scrubs_typed_text():
+    from freefall import typed_text
+    from freefall.server.session import Session
+
+    value = "card-" + "synthetic-4242"
+
+    async def run():
+        typed_text.remember(value, "payment")
+        s = Session(Config(provider="fake", decider="fake", stt="fake:search"))
+        s.tasks.add(f"email Priya about {value}", activate=True)
+        s.tasks.note(f'typed "{value}"')
+        s.status = f"Waiting on {value}"
+        s.pending_confirms["c1"] = {
+            "summary": f'type "{value}"',
+            "countdown_s": 10,
+            "expires_at": asyncio.get_running_loop().time() + 10,
+        }
+        return s.pairing_snapshot()
+
+    snap = asyncio.run(run())
+    assert value not in json.dumps(snap)
+    ph = typed_text.placeholder(value)
+    assert snap["label"] == f"Waiting on {ph}"
+    assert snap["tasks"][-1]["title"] == f"email Priya about {ph}"
+    assert snap["tasks"][-1]["notes"] == [f'typed "{ph}"']
+    assert snap["confirmations"][0]["summary"] == f"type {ph}"
