@@ -1699,6 +1699,16 @@ def _notes_json(args, cfg, store) -> int:
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     notes = list(cfg.kept_local)  # public #1220, applied by load_config
+    if (
+        not _vendor_has_key(cfg, cfg.decider)
+        and _key_vendor(cfg.decider) == "openai"
+        and _key_vendor(cfg.provider) == "gemini"
+        and _vendor_has_key(cfg, cfg.provider)
+    ):
+        # Same rule as the speech branch below: Google is already the named
+        # planner, so the safety check can use it instead of dropping offline.
+        notes.append(f"safety checker {cfg.decider} has no key, using gemini-decision:gemini-decision-2")
+        cfg.decider = "gemini-decision:gemini-decision-2"
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
@@ -1711,6 +1721,16 @@ def serve_notes(cfg: Config) -> list[str]:
         # voice never goes to a company the app did not name.
         notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
         cfg.stt = "deepseek:asr"
+    elif (
+        not _vendor_has_key(cfg, cfg.stt)
+        and _key_vendor(cfg.provider) == "gemini"
+        and _vendor_has_key(cfg, cfg.provider)
+        and _key_vendor(cfg.stt) != "gemini"
+    ):
+        # Only when Gemini is the planner: Google already gets the screen and
+        # text, so voice never goes to a company the app did not name.
+        notes.append(f"speech-to-text {cfg.stt} has no key, using gemini:gemini-3.5-flash-lite")
+        cfg.stt = "gemini:gemini-3.5-flash-lite"
     if not _vendor_has_key(cfg, cfg.stt):
         # As the checker above: a speech-to-text without its key is never
         # reported in session.created as a company the app must name (public
