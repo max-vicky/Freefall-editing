@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { Api } from '../api'
 import { appLabel } from '../apps'
 import { clock, filterEntries, groupEntries, thread } from '../history'
@@ -20,6 +20,15 @@ const problem = ref('')
 /** The stored tasks with what this run knows of them now, newest first. */
 const all = computed(() => (entries.value ? thread(entries.value, props.tasks ?? [], props.run ?? 0).reverse() : []))
 const groups = computed(() => groupEntries(filterEntries(all.value, query.value)))
+/** The open task ended and took its Stop button along: its row keeps the keyboard. */
+watch(
+  () => all.value.find((e) => e.uid === selected.value)?.state,
+  async (now, before) => {
+    if (before !== 'running' || !now || now === 'running') return
+    await nextTick()
+    if (document.activeElement === document.body) document.querySelector<HTMLElement>('.hrow[aria-expanded="true"]')?.focus()
+  },
+)
 const dayText = (d: string) => (d === 'today' || d === 'yesterday' ? t('history.' + d) : d[0]!.toUpperCase() + d.slice(1))
 
 async function load() {

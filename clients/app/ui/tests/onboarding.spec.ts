@@ -19,6 +19,19 @@ describe('OnboardingView', () => {
     await flushPromises()
   }
 
+  it('offers no dry run with a key whose account cannot pay for one', async () => {
+    const { w, api } = await show(
+      { onboarding: vi.fn(async (a: string) => step(a === 'next' ? 'ready' : 'agent')), keyCheck: vi.fn(async () => 'limited') },
+      view({ model_ready: false, key_state: 'missing' }),
+    )
+    await w.get('#key').setValue(KEY)
+    await press(w, '[data-action="next"]')
+    expect(api.keySet).not.toHaveBeenCalled()
+    await press(w, '[data-testid="key-force"]')
+    expect(api.keySet).toHaveBeenCalledTimes(1)
+    expect(w.get('[data-testid="no-credit"]').text()).toContain('no credit left')
+    expect(w.find('[data-testid="practice-run"]').exists()).toBe(false)
+  })
   it('shows step n of 3, calling the backend for every move', async () => {
     const onboarding = vi.fn(async (a: string) => step(a === 'next' ? 'share' : 'agent'))
     const { w } = await show({ onboarding })

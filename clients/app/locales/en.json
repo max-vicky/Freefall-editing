@@ -194,6 +194,7 @@
   "onb.talk.hold": "Hold",
   "onb.talk.anywhere": "anywhere. The microphone is open only while you hold it.",
   "onb.agent.text.keyless": "It plans every step.",
+  "onb.no_credit": "Your {name} account has no credit left or is at its limit. Add credit there before the first task.",
   "onb.codex_first": "Finish the ChatGPT sign-in above, or pick another provider.",
   "onb.talk.off": "Not set up yet: your model cannot turn speech into text. Choose what does in Settings, Voice.",
   "onb.later": "Set up later",

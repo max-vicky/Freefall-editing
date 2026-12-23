@@ -53,7 +53,8 @@ const remove = (account: string) =>
     emit('changed', await props.api.settingsGet())
     await loadKeys()
     await nextTick()
-    document.getElementById('key')?.focus()
+    // The removed row is gone: the key field, or the provider above it, is the next place.
+    ;(document.getElementById('key') ?? document.querySelector<HTMLElement>('[data-testid="provider"]'))?.focus()
   })
 const setModel = (e: Event) => attempt(async () => emit('changed', await props.api.settingsSet({ model: (e.target as HTMLInputElement).value.trim() })))
 onMounted(() => {

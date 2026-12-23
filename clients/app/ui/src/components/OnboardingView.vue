@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import type { Api } from '../api'
 import { format, t } from '../i18n'
 import type { OnboardingStepName, OnboardingView, PermissionRow, SettingsView } from '../types'
@@ -70,7 +70,13 @@ const toShare = (force = false) =>
     }
     await act('next')
   })
-const saved = async () => emit('settings', await props.api.settingsGet())
+/** The key works, but its account cannot pay for a request: a dry run would only fail. */
+const noCredit = ref(false)
+async function saved(limited: boolean) {
+  noCredit.value = limited
+  emit('settings', await props.api.settingsGet())
+}
+watch(id, () => (noCredit.value = false))
 const agree = () =>
   once(async () => {
     if (!props.view.consent_covered) emit('settings', await props.api.acceptConsent())
@@ -125,10 +131,11 @@ onMounted(() => once(() => act('state')))
               </div>
               <div><dt>{{ t('share.stop') }}</dt><dd>{{ t('share.stop.text') }}</dd></div>
             </dl>
+            <p v-if="noCredit && provider" class="mute gap-t" data-testid="no-credit">{{ format('onb.no_credit', { name: provider.name }) }}</p>
             <div class="rowf wraps gap-t">
               <button v-if="rows.some((r) => r.state === 'missing')" type="button" class="btn" data-testid="recheck" @click="once(loadPerms)">{{ t('recheck') }}</button>
-              <button type="button" class="btn" data-testid="practice-run" :disabled="!flow.may_send || busy" @click="once(() => act('next', true))"><Icon name="play" :size="14" />{{ t('onb.practice.run') }}</button>
-              <span class="mute sm">{{ t('onb.practice.text') }}</span>
+              <button v-if="!noCredit" type="button" class="btn" data-testid="practice-run" :disabled="!flow.may_send || busy" @click="once(() => act('next', true))"><Icon name="play" :size="14" />{{ t('onb.practice.run') }}</button>
+              <span v-if="!noCredit" class="mute sm">{{ t('onb.practice.text') }}</span>
             </div>
           </div>
           <p v-if="problem" class="err" role="alert">{{ problem }}</p>

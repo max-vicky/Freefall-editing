@@ -34,8 +34,8 @@ const overlay = ref<OverlayModel | null>(null)
 const text = ref('')
 const mode = ref<ModeName>('dry-run')
 const app = ref('')
-/** A draft moved aside by a suggestion or a plan to run; back in the box after that request. */
-const aside = ref('')
+/** What the user wrote before a suggestion or a plan to run took the box, first draft first; each comes back after a request. */
+const aside = ref<string[]>([])
 let filled = ''
 let dropped = false
 /** Drive was picked while it was off: allowing it in Settings completes the choice. */
@@ -117,8 +117,8 @@ async function ask(words: string, m: ModeName, inApp: string | null, draft = fal
   try {
     const id = await props.api.ask(words, m, inApp)
     if (draft && text.value.trim() === words) {
-      text.value = aside.value
-      aside.value = ''
+      text.value = aside.value.shift() ?? ''
+      filled = ''
     }
     // The first event may still be on its way.
     if (!live.value.some((x) => x.id === id)) upsert({ id, text: words, mode: m, app: inApp, state: 'running', lines: [], error: null })
@@ -131,13 +131,16 @@ async function ask(words: string, m: ModeName, inApp: string | null, draft = fal
 }
 /** Put words in the box to send; what the user was writing comes back afterwards. */
 function fill(words: string) {
-  if (text.value.trim() && text.value !== filled) aside.value = text.value
+  if (text.value.trim() && text.value !== filled) aside.value.push(text.value)
   text.value = filled = words
 }
 /** The user's own words again, in place of the ones put in the box. */
 function restore() {
-  text.value = aside.value
-  aside.value = ''
+  const back = aside.value.shift() ?? ''
+  // Words changed since they were put there are the user's too.
+  if (text.value.trim() && text.value !== filled) aside.value.push(text.value)
+  text.value = back
+  filled = ''
   void nextTick(() => home.value?.focus())
 }
 /** Stop, before the task has started. */
@@ -327,7 +330,7 @@ onBeforeUnmount(() => {
       <TitleBar :api="props.api" :note="newer && format('update.available', { v: newer })" @go="open" />
       <HomeView
         ref="home" v-model:text="text" v-model:mode="mode" v-model:app="app" :api="props.api" :view="view" :brain="brain" :modes="modes"
-        :gated="gated" :gate="gate" :tasks="tasks" :latest="latest" :pending="pending" :live="overlay" :error="error" :aside="!!aside" :retrying="retrying"
+        :gated="gated" :gate="gate" :tasks="tasks" :latest="latest" :pending="pending" :live="overlay" :error="error" :aside="aside.length > 0" :retrying="retrying"
         @ask="(v) => ask(v, mode, app || null, true)" @stop="stop" @drop="drop" @fill="fill" @restore="restore" @locked="locked" @again="again" @act="act" @error="(key, detail) => refused({ code: key.replace('error.', '') as AppError['code'], detail })"
         @settings="settings" @accepted="applyView" @saved="loadSettings()" @retry="retry" @history="open('history')"
       />

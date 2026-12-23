@@ -15,7 +15,7 @@ const props = defineProps<{
   /** The words of a button beside the field; without it the page has its own and acts on `submit`. */
   button?: string
 }>()
-const emit = defineEmits<{ saved: []; submit: [force: boolean] }>()
+const emit = defineEmits<{ saved: [limited: boolean]; submit: [force: boolean] }>()
 const value = ref('')
 const busy = ref(false)
 const problem = ref('')
@@ -46,6 +46,7 @@ async function save(force = false): Promise<boolean> {
   busy.value = true
   problem.value = ''
   canForce.value = false
+  if (!force) works.value = false
   let verdict: KeyVerdict = 'not-verified'
   try {
     if (!force) {
@@ -70,7 +71,7 @@ async function save(force = false): Promise<boolean> {
     }
     await props.api.keySet(p.key_account, key)
     value.value = ''
-    emit('saved')
+    emit('saved', force && works.value)
     return true
   } catch (e) {
     stop(format('key.not_saved', { why: String(e) }))

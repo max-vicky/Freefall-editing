@@ -194,6 +194,7 @@
   "onb.talk.hold": "Houd",
   "onb.talk.anywhere": "ergens ingedrukt. De microfoon staat alleen open zolang je dat doet.",
   "onb.agent.text.keyless": "Het plant elke stap.",
+  "onb.no_credit": "Je tegoed bij {name} is op of je zit aan je limiet. Vul het daar aan voor de eerste taak.",
   "onb.codex_first": "Rond de aanmelding bij ChatGPT hierboven af of kies een andere aanbieder.",
   "onb.talk.off": "Nog niet ingesteld: je model kan spraak niet omzetten in tekst. Kies in Instellingen, Stem wat dat wel kan.",
   "onb.later": "Later instellen",

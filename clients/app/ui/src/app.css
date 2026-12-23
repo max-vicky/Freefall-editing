@@ -98,10 +98,11 @@ h2 { font-size: 14px; line-height: 20px; font-weight: 600; }
 .drop.full { display: flex; }
 .pick { height: 32px; padding: 0 8px; border-radius: 6px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--mute); min-width: 0; }
 .pick:hover, .pick[aria-expanded="true"] { background: var(--hover); color: var(--text); }
-.comprow .drop { flex: 0 1 auto; }
+.comprow .drop { flex: none; }
+.comprow .drop:nth-child(2) { flex: 0 1 auto; min-width: 166px; }
 .pick .v { min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; text-align: left; flex: 1; }
 .pick.mode { min-width: 146px; }
-.pick.scope { min-width: 170px; }
+.pick.scope { min-width: 166px; }
 .sel { width: 100%; min-width: 0; }
 .sel .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .menu {
@@ -254,8 +255,13 @@ button.opt:hover, label.opt:hover { background: var(--hover); }
 .sure { margin-left: auto; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
 /* The question takes the row of what it is about, so nothing below moves. */
 .saved:has([data-act="yes"]) > :not(.sure) { display: none; }
-.saved:has([data-act="yes"]) > .sure { flex: 1; flex-wrap: nowrap; }
-.saved .sure > .sm { margin-right: auto; }
+.saved:has([data-act="yes"]) > .sure { flex: 1; }
+.sure:has([data-act="yes"]) { flex-wrap: nowrap; }
+.sure > .sm { margin-right: auto; }
+/* In a list the question goes under the name of what it is about. */
+.opt:has([data-act="yes"]) { flex-wrap: wrap; gap: 8px; }
+.opt:has([data-act="yes"]) > .grow { flex: 1 0 100%; }
+.opt:has([data-act="yes"]) > .sure { flex: 1; }
 .dots { list-style: disc; padding-left: 18px; margin-top: 10px; }
 .range { width: 100%; accent-color: var(--fill); }
 .nadd .in:first-child { flex: 0 0 110px; width: 110px; }
@@ -288,7 +294,7 @@ button.opt:hover, label.opt:hover { background: var(--hover); }
   .facts > div { grid-template-columns: 112px 1fr; }
 }
 @media (max-width: 439px) {
-  .pick.mode, .pick.scope { min-width: 0; }
+  .pick.mode, .pick.scope, .comprow .drop:nth-child(2) { min-width: 0; }
   .pick .v { max-width: 110px; }
 }
 /* A short window (a laptop at 150 %): the picture gives its room to the content. */

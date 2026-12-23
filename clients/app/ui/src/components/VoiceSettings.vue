@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import type { Api } from '../api'
 import { format, t } from '../i18n'
 import { comboFromEvent } from '../shortcut'
@@ -21,7 +21,12 @@ const note = computed(() => {
   const x = props.view.speech
   return x.state === 'service' ? format('stt.service.note', { name: x.name }) : t(x.state === 'here' ? 'stt.local.note' : 'stt.cloud.note')
 })
-const saved = async () => emit('changed', await props.api.settingsGet())
+async function saved() {
+  emit('changed', await props.api.settingsGet())
+  // The key field is gone; what it changed is this choice.
+  await nextTick()
+  document.querySelector<HTMLElement>('[data-testid="stt"]')?.focus()
+}
 const s = computed(() => props.view.settings)
 const recording = ref(false)
 const speech = ref<SpeechStatus | null>(null)
