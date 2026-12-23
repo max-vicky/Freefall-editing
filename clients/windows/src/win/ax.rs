@@ -76,6 +76,8 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// The last tree left something out at MAX_NODES or MAX_DEPTH.
+    cut: bool,
 }
 
 impl WinAx {
@@ -102,6 +104,7 @@ impl WinAx {
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                cut: false,
             })
         }
     }
@@ -143,13 +146,11 @@ impl WinAx {
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
             }
-            if depth < MAX_DEPTH
-                && self.store.len() < MAX_NODES
-                && let Ok(children) = e.GetCachedChildren()
-            {
+            if let Ok(children) = e.GetCachedChildren() {
                 let n = children.Length().unwrap_or(0);
                 for i in 0..n {
-                    if self.store.len() >= MAX_NODES {
+                    if depth >= MAX_DEPTH || self.store.len() >= MAX_NODES {
+                        self.cut = true;
                         break;
                     }
                     if let Ok(c) = children.GetElement(i) {
@@ -202,6 +203,7 @@ impl Accessibility for WinAx {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
         self.last.clear();
+        self.cut = false;
         if probe::start_time(target.pid) != Some(target.start_time) {
             return Err("uia: the target app exited".into());
         }
@@ -239,6 +241,10 @@ impl Accessibility for WinAx {
         }
         let start = probe::memo_start_time();
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+    }
+
+    fn cut_short(&self) -> bool {
+        self.cut
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
