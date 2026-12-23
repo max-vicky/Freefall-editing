@@ -1,23 +1,25 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import type { Api } from '../api'
 import { appLabel } from '../apps'
-import { clock, filterEntries, groupEntries } from '../history'
+import { clock, filterEntries, groupEntries, thread } from '../history'
 import { format, t } from '../i18n'
-import type { HistoryEntry } from '../types'
+import type { HistoryEntry, SettingsTab, TaskInfo } from '../types'
 import Icon from './Icon.vue'
 import TaskResult from './TaskResult.vue'
 import TitleBar from './TitleBar.vue'
 
 // Tasks of past runs with what happened. Kept on this computer only.
-const props = defineProps<{ api: Pick<Api, 'historyList' | 'historyClear' | 'hideWindow'>; canRun: boolean; canAct: boolean }>()
-const emit = defineEmits<{ back: []; again: [HistoryEntry]; act: [HistoryEntry]; settings: []; cleared: [] }>()
+const props = defineProps<{ api: Pick<Api, 'historyList' | 'historyClear' | 'hideWindow'>; canRun: boolean; canAct: boolean; tasks?: (TaskInfo & { started_ms: number })[]; run?: number }>()
+const emit = defineEmits<{ stop: [string]; back: []; again: [HistoryEntry]; act: [HistoryEntry]; settings: [SettingsTab]; cleared: [] }>()
 const entries = ref<HistoryEntry[] | null>(null)
 const query = ref('')
 const selected = ref<string | null>(null)
 const asking = ref(false)
 const problem = ref('')
-const groups = computed(() => groupEntries(filterEntries(entries.value ?? [], query.value)))
+/** The stored tasks with what this run knows of them now, newest first. */
+const all = computed(() => (entries.value ? thread(entries.value, props.tasks ?? [], props.run ?? 0).reverse() : []))
+const groups = computed(() => groupEntries(filterEntries(all.value, query.value)))
 const dayText = (d: string) => (d === 'today' || d === 'yesterday' ? t('history.' + d) : d[0]!.toUpperCase() + d.slice(1))
 
 async function load() {
@@ -27,6 +29,11 @@ async function load() {
     entries.value = []
     problem.value = String(e)
   }
+}
+async function ask(on: boolean) {
+  asking.value = on
+  await nextTick()
+  document.querySelector<HTMLElement>(on ? '[data-testid="history-keep"]' : '[data-testid="history-clear"]')?.focus()
 }
 async function clear() {
   asking.value = false
@@ -39,6 +46,8 @@ async function clear() {
     problem.value = String(e)
   }
   await load()
+  await nextTick()
+  document.querySelector<HTMLElement>('[data-testid="back"]')?.focus()
 }
 onMounted(load)
 </script>
@@ -47,7 +56,7 @@ onMounted(load)
   <TitleBar :api="api" back :title="t('history.title')" @back="emit('back')" />
   <div class="body" data-testid="history">
     <div class="col">
-      <input v-if="entries?.length" v-model="query" type="search" class="in" :placeholder="t('history.search')" :aria-label="t('history.search')" />
+      <input v-if="all.length" v-model="query" type="search" class="in" :placeholder="t('history.search')" :aria-label="t('history.search')" />
       <p v-if="problem" class="err" role="alert">{{ problem }}</p>
       <section v-for="([day, list], g) in groups" :key="day" :class="g ? 'gap-t' : 'gap-tm'">
         <h2 class="sech">{{ dayText(day) }}</h2>
@@ -60,27 +69,27 @@ onMounted(load)
               <span class="tm">{{ clock(e.started_ms) }}</span>
             </button>
             <div v-if="e.uid === selected" class="hd" data-testid="history-detail">
-              <TaskResult :entry="e" :can-run="canRun && e.state !== 'running'" :can-act="canAct" @again="emit('again', e)" @act="emit('act', e)" @settings="emit('settings')" />
+              <TaskResult :entry="e" :can-run="canRun && e.state !== 'running'" :can-act="canAct" @stop="emit('stop', e.uid)" @again="emit('again', e)" @act="emit('act', e)" @settings="(s) => emit('settings', s)" />
               <p class="mute sm">{{ t('history.mode') }}: {{ t('mode.' + e.mode) }}<template v-if="e.app">, {{ t('history.app') }}: {{ appLabel(e.app) }}</template></p>
             </div>
           </div>
         </div>
       </section>
-      <div v-if="entries && !entries.length" class="none"><p>{{ t('history.empty') }}</p></div>
+      <div v-if="entries && !all.length" class="none"><p>{{ t('history.empty') }}</p></div>
       <div v-else-if="entries && !groups.length" class="none">
         <p class="wrap">{{ format('history.no_match', { q: query.trim() }) }}</p>
         <button type="button" class="btn" @click="query = ''">{{ t('history.clear_search') }}</button>
       </div>
     </div>
   </div>
-  <footer v-if="entries?.length" class="foot">
+  <footer v-if="all.length" class="foot">
     <div class="col">
       <template v-if="asking">
-        <span class="sm grow">{{ format(entries.length === 1 ? 'history.ask_clear.one' : 'history.ask_clear', { n: entries.length }) }}</span>
-        <button type="button" class="btn quiet" data-testid="history-keep" @click="asking = false">{{ t('history.keep') }}</button>
+        <span class="sm grow">{{ format(all.length === 1 ? 'history.ask_clear.one' : 'history.ask_clear', { n: all.length }) }}</span>
+        <button type="button" class="btn quiet" data-testid="history-keep" @click="ask(false)">{{ t('history.keep') }}</button>
         <button type="button" class="btn bad" data-testid="history-clear-yes" @click="clear">{{ t('history.clear') }}</button>
       </template>
-      <button v-else type="button" class="btn quiet" data-testid="history-clear" @click="asking = true"><Icon name="trash-2" :size="14" />{{ t('history.clear') }}</button>
+      <button v-else type="button" class="btn quiet" data-testid="history-clear" @click="ask(true)"><Icon name="trash-2" :size="14" />{{ t('history.clear') }}</button>
     </div>
   </footer>
 </template>

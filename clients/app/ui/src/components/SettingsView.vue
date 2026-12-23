@@ -90,7 +90,7 @@ async function checkUpdate() {
   <div id="pane" :key="tab" class="body setb" data-testid="settings" role="tabpanel" :aria-labelledby="'tab-' + tab">
     <div class="col">
       <ModelSettings v-if="tab === 'model'" :api="api" :view="view" @changed="changed" @failed="failed" />
-      <VoiceSettings v-else-if="tab === 'voice'" :api="api" :view="view" @set="set" />
+      <VoiceSettings v-else-if="tab === 'voice'" :api="api" :view="view" @set="set" @changed="changed" />
 
       <template v-else-if="tab === 'control'">
         <div class="grp panel" data-testid="drive">

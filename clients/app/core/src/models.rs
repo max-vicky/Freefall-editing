@@ -15,8 +15,6 @@ pub struct Provider {
     /// Credential-store account = env var name; None = no key.
     pub key_account: Option<&'static str>,
     pub default_model: &'static str,
-    /// Where to get a key, plain words.
-    pub key_hint: &'static str,
     /// The page that makes a key. The one address the UI can have opened, by provider id only.
     pub key_page: Option<&'static str>,
 }
@@ -35,7 +33,6 @@ pub const PROVIDERS: &[Provider] = &[
         vendor: "openrouter",
         key_account: Some("OPENROUTER_API_KEY"),
         default_model: "google/gemini-3.1-flash-lite",
-        key_hint: "One key for many models: openrouter.ai/keys",
         key_page: Some("https://openrouter.ai/keys"),
     },
     Provider {
@@ -44,7 +41,6 @@ pub const PROVIDERS: &[Provider] = &[
         vendor: "openai",
         key_account: Some("OPENAI_API_KEY"),
         default_model: "gpt-6-luna",
-        key_hint: "platform.openai.com/api-keys",
         key_page: Some("https://platform.openai.com/api-keys"),
     },
     Provider {
@@ -53,7 +49,6 @@ pub const PROVIDERS: &[Provider] = &[
         vendor: "anthropic",
         key_account: Some("ANTHROPIC_API_KEY"),
         default_model: "claude-haiku-5-5",
-        key_hint: "console.anthropic.com/settings/keys",
         key_page: Some("https://console.anthropic.com/settings/keys"),
     },
     Provider {
@@ -62,7 +57,6 @@ pub const PROVIDERS: &[Provider] = &[
         vendor: "gemini",
         key_account: Some("GEMINI_API_KEY"),
         default_model: "gemini-3.1-flash-lite",
-        key_hint: "aistudio.google.com/apikey",
         key_page: Some("https://aistudio.google.com/apikey"),
     },
     Provider {
@@ -71,7 +65,6 @@ pub const PROVIDERS: &[Provider] = &[
         vendor: "deepseek",
         key_account: Some("DEEPSEEK_API_KEY"),
         default_model: "deepseek-flash",
-        key_hint: "platform.deepseek.com/api_keys",
         key_page: Some("https://platform.deepseek.com/api_keys"),
     },
     Provider {
@@ -80,7 +73,6 @@ pub const PROVIDERS: &[Provider] = &[
         vendor: "ollama",
         key_account: None,
         default_model: "qwen2.5vl:7b",
-        key_hint: "Runs on this computer with Ollama, no key needed",
         key_page: None,
     },
     Provider {
@@ -89,7 +81,6 @@ pub const PROVIDERS: &[Provider] = &[
         vendor: "chatgpt",
         key_account: None,
         default_model: "default",
-        key_hint: "Uses your own Codex CLI (codex login), no API key",
         key_page: None,
     },
     Provider {
@@ -98,7 +89,6 @@ pub const PROVIDERS: &[Provider] = &[
         vendor: "fake",
         key_account: None,
         default_model: "demo",
-        key_hint: "A scripted model for a first look: no key, no network",
         key_page: None,
     },
 ];

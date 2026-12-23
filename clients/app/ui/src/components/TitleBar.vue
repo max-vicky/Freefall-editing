@@ -21,7 +21,7 @@ const emit = defineEmits<{ back: []; go: ['history' | 'settings'] }>()
       <b data-tauri-drag-region>{{ t('app.name') }}</b>
     </template>
     <span class="spacer" data-tauri-drag-region></span>
-    <slot />
+    <span v-if="note" class="note" role="status">{{ note }}</span>
     <template v-if="!back">
       <button type="button" class="ib" data-nav="history" :aria-label="t('nav.history')" :title="t('nav.history')" @click="emit('go', 'history')"><Icon name="history" :size="18" /></button>
       <button type="button" class="ib" data-nav="settings" :aria-label="t('nav.settings')" :title="t('nav.settings')" @click="emit('go', 'settings')"><Icon name="settings" :size="18" /></button>

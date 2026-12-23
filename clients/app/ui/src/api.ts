@@ -15,6 +15,7 @@ export const api = {
   confirmAnswer: (confirmId: string, approved: boolean) => invoke<void>('confirm_answer', { confirmId, approved }),
   overlayModel: () => invoke<OverlayModel>('overlay_model'),
   stopTask: (id: number) => invoke<boolean>('stop_task', { id }),
+  askCancel: () => invoke<void>('ask_cancel'),
   listTasks: () => invoke<TaskInfo[]>('list_tasks'),
   brainStatus: (retry: boolean) => invoke<BrainStatus>('brain_status', { retry }),
   keyStatus: () => invoke<Record<string, boolean>>('key_status'),

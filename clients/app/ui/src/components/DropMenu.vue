@@ -92,7 +92,7 @@ defineExpose({ show, done, place })
   <span class="drop" :class="{ full: look === 'select' }">
     <button
       ref="trigger" type="button" :class="look === 'select' ? 'btn sel' : 'pick'" v-bind="$attrs" :aria-haspopup="role" :aria-expanded="open"
-      :aria-label="`${name}: ${value}`" @click="open ? hide() : show()"
+      :aria-label="`${name}: ${value}`" :title="value" @click="open ? hide() : show()"
     >
       <slot name="icon" /><span class="v">{{ value }}</span><Icon name="chevron-down" :size="14" />
     </button>

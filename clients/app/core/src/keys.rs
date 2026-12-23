@@ -107,11 +107,18 @@ impl Backing for MemoryBacking {
 #[derive(Clone)]
 pub struct KeyStore {
     backing: Arc<dyn Backing>,
+    /// What the store last said about each key ("is set", or why it could not
+    /// say). Reading a locked store can open a password prompt: it is asked
+    /// again only when a key changes or a brain starts.
+    seen: Arc<Mutex<BTreeMap<String, Result<bool, String>>>>,
 }
 
 impl KeyStore {
     pub fn new(backing: Arc<dyn Backing>) -> Self {
-        KeyStore { backing }
+        KeyStore {
+            backing,
+            seen: Arc::default(),
+        }
     }
     pub fn os() -> Self {
         Self::new(Arc::new(OsBacking))
@@ -137,26 +144,33 @@ impl KeyStore {
         if value.chars().any(|c| c.is_control()) {
             return Err("a key has no control characters".into());
         }
-        self.backing.set(name, &Secret::new(value))
+        self.backing.set(name, &Secret::new(value))?;
+        self.seen.lock().unwrap().insert(name.into(), Ok(true));
+        Ok(())
     }
 
     pub fn remove(&self, name: &str) -> Result<(), String> {
         Self::check(name)?;
-        self.backing.delete(name)
+        self.backing.delete(name)?;
+        self.seen.lock().unwrap().insert(name.into(), Ok(false));
+        Ok(())
     }
 
     /// Whether this key is set. The value stays here.
     pub fn has(&self, name: &str) -> Result<bool, String> {
         Self::check(name)?;
-        Ok(self.backing.get(name)?.is_some())
+        let mut seen = self.seen.lock().unwrap();
+        if let Some(known) = seen.get(name) {
+            return known.clone();
+        }
+        let now = self.backing.get(name).map(|v| v.is_some());
+        seen.insert(name.into(), now.clone());
+        now
     }
 
     /// Which known keys are set. Names only.
     pub fn status(&self) -> Result<BTreeMap<String, bool>, String> {
-        KEY_NAMES
-            .iter()
-            .map(|n| Ok((n.to_string(), self.backing.get(n)?.is_some())))
-            .collect()
+        KEY_NAMES.iter().map(|n| Ok((n.to_string(), self.has(n)?))).collect()
     }
 
     /// The environment for the brain this app starts: each stored key, and
@@ -165,7 +179,10 @@ impl KeyStore {
         let mut env = Vec::new();
         let mut names = Vec::new();
         for n in KEY_NAMES {
-            if let Some(v) = self.backing.get(n)? {
+            let read = self.backing.get(n);
+            let set = read.as_ref().map(|v| v.is_some()).map_err(String::clone);
+            self.seen.lock().unwrap().insert(n.to_string(), set);
+            if let Some(v) = read? {
                 env.push((n.to_string(), v));
                 names.push(*n);
             }
@@ -192,6 +209,34 @@ mod tests {
         assert_eq!(get(APP_KEYS_ENV).as_deref(), Some("OPENAI_API_KEY"));
         s.remove("OPENAI_API_KEY").unwrap();
         assert_eq!(s.brain_env().unwrap().len(), 1, "only the names variable");
+    }
+
+    /// A store that cannot be read, counting how often it was asked.
+    #[derive(Default)]
+    struct Locked(std::sync::atomic::AtomicUsize);
+    impl Backing for Locked {
+        fn get(&self, _: &str) -> Result<Option<Secret>, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err("credential store: locked".into())
+        }
+        fn set(&self, _: &str, _: &Secret) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_locked_store_is_asked_once_until_a_key_changes() {
+        let locked = Arc::new(Locked::default());
+        let s = KeyStore::new(locked.clone());
+        assert!(s.has("OPENAI_API_KEY").is_err() && s.has("OPENAI_API_KEY").is_err());
+        assert_eq!(locked.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        s.set("OPENAI_API_KEY", "k").unwrap();
+        assert_eq!(s.has("OPENAI_API_KEY"), Ok(true));
+        assert!(s.brain_env().is_err(), "a brain start asks the store again");
+        assert!(s.clone().has(KEY_NAMES[0]).is_err());
     }
 
     #[test]

@@ -35,11 +35,40 @@ describe('SettingsView', () => {
     const { api, w } = mountIt('model')
     expect(w.get('[data-testid="key-saved"]').text()).toContain('Saved on this computer')
     expect(w.find('input[type="password"]').exists()).toBe(false)
-    await w.get('[data-testid="key-remove"]').trigger('click')
+    await w.get('[data-testid="key-remove"] button').trigger('click')
+    expect(api.keyRemove).not.toHaveBeenCalled()
+    await w.get('[data-testid="key-remove"] [data-act="yes"]').trigger('click')
     await flushPromises()
     expect(api.keyRemove).toHaveBeenCalledWith('OPENAI_API_KEY')
     expect(w.emitted('changed')).toHaveLength(1)
     w.unmount()
+  })
+
+  it('offers the key field whenever no key is saved here, and says what it knows', async () => {
+    const env = mountIt('model', {}, view({ key_state: 'environment' }))
+    expect(env.w.find('[data-testid="key-saved"]').exists()).toBe(false)
+    expect(env.w.get('[data-testid="key-note"]').text()).toContain('environment')
+    expect(env.w.find('#key').exists()).toBe(true)
+    env.w.unmount()
+    const own = mountIt('model', {}, view({ key_state: 'missing', own_brain: true }))
+    expect(own.w.text()).not.toContain('Saved on this computer')
+    own.w.unmount()
+  })
+  it('lists keys of other providers, and removes one after a question', async () => {
+    const { api, w } = mountIt('model', { keyStatus: vi.fn(async () => ({ OPENAI_API_KEY: true, AI_GATEWAY_API_KEY: true, GEMINI_API_KEY: false })) })
+    await flushPromises()
+    expect(w.findAll('[data-testid="other-keys"] li').map((x) => x.attributes('data-key'))).toEqual(['AI_GATEWAY_API_KEY'])
+    await w.get('[data-key="AI_GATEWAY_API_KEY"] button').trigger('click')
+    await w.get('[data-key="AI_GATEWAY_API_KEY"] [data-act="yes"]').trigger('click')
+    expect(api.keyRemove).toHaveBeenCalledWith('AI_GATEWAY_API_KEY')
+    w.unmount()
+  })
+  it('the disclosure names who gets the recording, and never the wrong company', () => {
+    const says = (o: Parameters<typeof view>[0]) => mountIt('privacy', {}, view(o)).w.get('[data-testid="share"]').text()
+    expect(says({})).toContain('OpenAI gets the recording')
+    expect(says({ speech: { state: 'here' } })).toContain('the text of what you say')
+    expect(says({ speech: { state: 'off' } })).not.toContain('say')
+    expect(says({ own_brain: true, recipients: [], speech: { state: 'unknown' } })).not.toContain('Nobody')
   })
 
   it('records a new talk shortcut from the next key combination', async () => {
@@ -74,8 +103,11 @@ describe('SettingsView', () => {
     w.unmount()
   })
   it('says where the voice goes', () => {
-    expect(mountIt('voice').w.get('[data-testid="stt-note"]').text()).toContain('speech service')
-    const local = mountIt('voice', {}, view({ voice_local: true }, { stt: 'parakeet:v3' }))
+    expect(mountIt('voice').w.get('[data-testid="stt-note"]').text()).toContain('goes to OpenAI')
+    const off = mountIt('voice', {}, view({ speech: { state: 'off' } }))
+    expect(off.w.get('[data-testid="stt-note"]').text()).toContain('Add an OpenAI key')
+    expect(off.w.find('#key').exists()).toBe(true)
+    const local = mountIt('voice', {}, view({ voice_local: true, speech: { state: 'here' } }, { stt: 'parakeet:v3' }))
     expect(local.w.get('[data-testid="stt-note"]').text()).toContain('stays on this computer')
   })
   it('chooses who turns speech into text: a model only once one is downloaded', async () => {
@@ -114,7 +146,8 @@ describe('SettingsView', () => {
   it('says when the brain cannot run local speech models', async () => {
     const { w } = mountIt('voice', { speechStatus: vi.fn(async () => ({ runtime: { state: 'needs-runtime' }, models: [] })) })
     await flushPromises()
-    expect(w.text()).toContain('speech runtime is not installed')
+    expect(w.text()).toContain('cannot run speech models itself')
+    expect(w.find('[data-action="download"]').exists()).toBe(false)
     w.unmount()
   })
 
@@ -145,6 +178,7 @@ describe('SettingsView', () => {
     expect(api.notes).toHaveBeenCalledWith('add', 'Mail', 'Sign with Best')
     expect(w.get('[data-testid="notes"]').text()).toContain('Sign with Best')
     await w.get('[data-testid="notes"] button').trigger('click')
+    await w.get('[data-testid="notes"] [data-act="yes"]').trigger('click')
     await flushPromises()
     expect(api.notes).toHaveBeenLastCalledWith('remove', 'Mail')
     expect(w.find('[data-testid="notes"]').exists()).toBe(false)
@@ -215,6 +249,17 @@ describe('HistoryView', () => {
     expect(w.text()).toContain('Clear 2 tasks?')
     await w.get('[data-testid="history-clear-yes"]').trigger('click')
     expect(m.api.historyClear).toHaveBeenCalled()
+  })
+  it('follows the running task, and Stop reaches it', async () => {
+    const live = (state: 'running' | 'done') => [{ id: 3, text: 'long one', mode: 'guide' as const, app: null, state, lines: [], error: null, started_ms: Date.now() }]
+    const { w } = await show([entry({ uid: '7-3', text: 'long one', state: 'running' })])
+    await w.setProps({ tasks: live('running'), run: 7 })
+    await w.get('[data-uid="7-3"]').trigger('click')
+    await w.get('[data-testid="stop"]').trigger('click')
+    expect(w.emitted('stop')).toEqual([['7-3']])
+    await w.setProps({ tasks: live('done') })
+    expect(w.find('[data-testid="stop"]').exists()).toBe(false)
+    expect(w.get('[data-uid="7-3"]').text()).not.toContain('Working')
   })
   it('names a spoken request that was never heard', async () => {
     const { w } = await show([entry({ text: '' })])

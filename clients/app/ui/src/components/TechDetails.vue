@@ -11,7 +11,7 @@ const open = ref(false)
 const copied = ref<'' | 'yes' | 'no'>('')
 const o = computed(() => readLines(props.entry.lines))
 const word = computed(() => (props.entry.mode === 'dry-run' ? 'tech.planned' : props.entry.mode === 'guide' ? 'tech.shown' : 'tech.done'))
-const quiet = computed(() => nothingSent(o.value, props.entry.state))
+const quiet = computed(() => failure(props.entry.error).kind === 'declined' || nothingSent(o.value, props.entry.state))
 const raw = computed(() => [...props.entry.lines, ...(props.entry.error ? [`error: ${props.entry.error}`] : [])].join('\n'))
 // The headline already says it for the failures it knows; the exact words help with the rest.
 const problem = computed(() => (props.entry.error && failure(props.entry.error).kind !== 'other' ? props.entry.error : ''))

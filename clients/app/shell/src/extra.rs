@@ -11,7 +11,7 @@ use freefall_app_core::bridge::AppError;
 use freefall_app_core::hotkey::{self, HotkeySupport, Shortcut};
 use freefall_app_core::keys::Secret;
 use freefall_app_core::models::{self, PROVIDERS, Provider};
-use freefall_app_core::settings::Settings;
+use freefall_app_core::settings::{Settings, Speech};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
@@ -26,6 +26,11 @@ pub struct SettingsView {
     consent_covered: bool,
     /// The chosen model has its key, or needs none.
     model_ready: bool,
+    /// saved, environment, missing or unreadable; None when the model needs no key.
+    key_state: Option<&'static str>,
+    /// The user runs the brain: this app's settings do not say who receives data.
+    own_brain: bool,
+    speech: Speech,
     hotkey: HotkeySupport,
     /// The accelerator as the OS names it, for display.
     talk_display: String,
@@ -46,6 +51,9 @@ pub fn view(app: &App) -> SettingsView {
         recipients: s.recipients(),
         consent_covered: s.consent_covered(),
         model_ready: app.model_ready(),
+        key_state: app.key_state(),
+        own_brain: app.own_brain() && !app.fake,
+        speech: app.speech(),
         hotkey: app.hotkey.lock().unwrap().clone(),
         talk_display: Shortcut::parse(&s.talk_shortcut)
             .map(|x| x.accelerator())
@@ -62,18 +70,19 @@ pub fn view(app: &App) -> SettingsView {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_get(app: State<'_, Arc<App>>) -> SettingsView {
     view(&app)
 }
 
 /// Apply a partial change: only the keys of `Settings` are accepted, the rest
 /// is refused, and the merged result is validated as a whole.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_set(handle: AppHandle, app: State<'_, Arc<App>>, patch: Value) -> Result<SettingsView, String> {
     let Value::Object(patch) = patch else {
         return Err("a settings change is an object".into());
     };
+    let _one = app.changing.lock().unwrap();
     let before = app.settings.get();
     let mut current = serde_json::to_value(&before).map_err(|e| e.to_string())?;
     let obj = current.as_object_mut().ok_or("settings are an object")?;
@@ -109,7 +118,7 @@ fn apply_change(handle: &AppHandle, app: &Arc<App>, before: &Settings, after: &S
 }
 
 /// The user accepted the disclosure for everyone who would receive data now.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn accept_consent(app: State<'_, Arc<App>>) -> Result<SettingsView, String> {
     let recipients = app.settings.get().recipients();
     // The same answer the client core keeps for the command-line clients
@@ -141,8 +150,15 @@ fn check_ready(app: &App) -> Result<(String, Option<String>), AppError> {
     if let Some(e) = app.refusal(&mode, private.as_deref()) {
         return Err(e);
     }
+    // Said before the user talks, not after.
+    if app.speech() == Speech::Off {
+        return Err(AppError {
+            code: "no_speech",
+            detail: None,
+        });
+    }
     // Speech cannot wait for a brain that is starting: say so before the user talks.
-    if app.brain_starting() {
+    if app.brain_starting() && !app.bridge.busy() {
         return Err(AppError {
             code: "starting",
             detail: None,
@@ -197,7 +213,7 @@ pub fn register_talk(handle: &AppHandle, app: &Arc<App>) {
                 if let Err(e) = press(&app) {
                     eprintln!("talk key: {}", e.code);
                     // Nobody may be looking at the window: say what is missing where it can be fixed.
-                    if matches!(e.code, "no_key" | "consent" | "pick_app") {
+                    if matches!(e.code, "no_key" | "consent" | "pick_app" | "no_speech") {
                         crate::show_popover(&shown);
                     }
                     let _ = shown.emit_to(POPOVER, "talk-refused", &e);
@@ -394,7 +410,7 @@ fn onboarding_view(flow: &Flow, f: Facts) -> OnboardingView {
 
 /// The first-run flow. `action`: "state", "next", "back", "later", "restart".
 /// The page left on is saved, so a closed first run resumes there.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn onboarding(app: State<'_, Arc<App>>, action: String) -> Result<OnboardingView, String> {
     let f = facts(&app);
     let mut flow = app.flow.lock().unwrap();

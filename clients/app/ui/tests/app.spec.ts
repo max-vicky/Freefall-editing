@@ -65,6 +65,86 @@ describe('App', () => {
     await flushPromises()
     expect(w.text()).not.toContain('Starting…')
   })
+  it('Stop drops a request that still waits for the brain, also when it had just started', async () => {
+    let go = (_: number) => {}
+    const { api } = await start({ ask: vi.fn(() => new Promise<number>((r) => (go = r))) })
+    await ask('x')
+    await press('[data-testid="stop"]')
+    expect(api.askCancel).toHaveBeenCalled()
+    go(4)
+    await flushPromises()
+    expect(api.stopTask).toHaveBeenCalledWith(4)
+  })
+  it('a dropped request comes back to the box without an error', async () => {
+    await start({ ask: vi.fn(async () => { throw { code: 'cancelled', detail: null } }) })
+    await ask('x')
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+    expect(draft()).toBe('x')
+  })
+  it('never loses a draft to a suggestion', async () => {
+    await start()
+    await w.get('textarea').setValue('my own words')
+    const tries = w.findAll('[data-testid="try"]')
+    await tries[0]!.trigger('click')
+    await tries[1]!.trigger('click')
+    expect(draft()).toBe(tries[1]!.text())
+    await press('[data-testid="restore"]')
+    expect(draft()).toBe('my own words')
+    await tries[0]!.trigger('click')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(draft()).toBe('my own words')
+  })
+  it('from History, Background asks for the app instead of taking the one on Home', async () => {
+    const { api } = await start({ historyList: vi.fn(async () => [entry({ mode: 'dry-run', lines: ['c ok=true'] })]), listApps: vi.fn(async () => [{ name: 'notepad', pid: 1 }]) })
+    await press('[data-testid="scope"]')
+    await press('[data-app="notepad"]')
+    await press('[data-nav="history"]')
+    await press('[data-uid]')
+    await press('[data-testid="act"]')
+    expect(api.ask).not.toHaveBeenCalled()
+    expect(w.find('[data-app]').exists()).toBe(true)
+  })
+  it('checking the brain again keeps the page, and says when nothing changed', async () => {
+    const down = { state: 'disconnected', detail: 'nothing answers' }
+    let answer = (_: unknown) => {}
+    await start({ boot: boot({ brain: down }), brainStatus: vi.fn(() => new Promise((r) => (answer = r))) })
+    await press('[data-testid="retry"]')
+    expect(w.get('[data-testid="retry"]').text()).toBe('Checking…')
+    answer(down)
+    await flushPromises()
+    expect(w.get('[data-testid="gate-brain"]').text()).toContain('still not answering')
+  })
+  it('a key or consent given clears the refusal that asked for it', async () => {
+    let ready = false
+    const { emit } = await start({ settingsGet: vi.fn(async () => view({ model_ready: ready })) })
+    await emit('refused', { code: 'no_key', detail: null })
+    ready = true
+    await emit('brain', { state: 'started' })
+    expect(w.find('textarea').exists()).toBe(true)
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+  })
+  it('without anything for speech the microphone leads to its setting', async () => {
+    const { api } = await start({ settingsGet: vi.fn(async () => view({ speech: { state: 'off' } })) })
+    expect(w.text()).toContain('Set up talking')
+    await w.get('[data-testid="talk"]').trigger('pointerdown')
+    await flushPromises()
+    expect(api.pttPress).not.toHaveBeenCalled()
+    expect(w.get('[data-tab="voice"]').attributes('aria-selected')).toBe('true')
+  })
+  it('a brain of the user’s own is never described as private', async () => {
+    await start({ settingsGet: vi.fn(async () => view({ own_brain: true, recipients: [] })) })
+    expect(w.get('[data-testid="who"]').text()).toContain('The brain you started decides')
+  })
+  it('checks for updates once a day when that is on, and says what it found', async () => {
+    localStorage.removeItem('update-checked')
+    const on = { settingsGet: vi.fn(async () => view({}, { update_daily: true })), updateCheck: vi.fn(async () => ({ status: 'available', version: '9.9' })) }
+    const { api } = await start(on)
+    expect(w.text()).toContain('Version 9.9 is available')
+    w.unmount()
+    await start(on)
+    expect(api.updateCheck).toHaveBeenCalledTimes(1)
+  })
   it('keeps the request through a look at History', async () => {
     await start()
     await w.get('textarea').setValue('half a thought')

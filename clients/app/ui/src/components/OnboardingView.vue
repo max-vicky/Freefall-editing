@@ -34,7 +34,7 @@ const number = computed(() => STEPS.indexOf(step.value) + 1)
 const model = useProvider(props.api, () => props.view, (v) => emit('settings', v))
 const { id, provider, waiting, checking, signIn } = model
 const needsKey = computed(() => !!provider.value?.key_account)
-const asksKey = computed(() => needsKey.value && !props.view.model_ready)
+const asksKey = computed(() => needsKey.value && (!props.view.model_ready || props.view.key_state === 'unreadable'))
 // What is fine needs no line; an administrator window is the one limit worth knowing.
 const rows = computed(() => perms.value.filter((r) => r.state !== 'ok' && (r.state !== 'info' || r.id === 'elevated')))
 
@@ -61,7 +61,10 @@ async function once(f: () => Promise<void>) {
 }
 const toShare = (force = false) =>
   once(async () => {
-    if (waiting.value && !(await model.recheck())) return
+    if (waiting.value && !(await model.recheck())) {
+      problem.value = t('onb.codex_first')
+      return
+    }
     if (needsKey.value && (asksKey.value || key.value?.filled)) {
       if (!(await key.value?.save(force))) return
     }
@@ -89,20 +92,20 @@ onMounted(() => once(() => act('state')))
 
           <div v-if="step === 'agent'" data-testid="page-agent">
             <h1>{{ t('onb.agent.title') }}</h1>
-            <p class="lede">{{ t('onb.agent.text') }}</p>
+            <p class="lede">{{ t(needsKey ? 'onb.agent.text' : 'onb.agent.text.keyless') }}</p>
             <div class="gap-t">
               <span class="lb">{{ t('models.provider') }}</span>
               <ProviderMenu :providers="view.providers" :model-value="id" @update:model-value="(p) => once(() => model.pick(p))" />
             </div>
             <div class="panel card">
-              <KeyField v-if="provider && needsKey" ref="key" :api="api" :provider="provider" :saved="view.model_ready" @saved="saved" @submit="toShare" />
+              <KeyField v-if="provider && needsKey" ref="key" :api="api" :provider="provider" :saved="view.key_state === 'saved'" @saved="saved" @submit="toShare" />
               <ModelNotes v-else :id="id" :sign-in="signIn" :checking="checking" @recheck="once(async () => void (await model.recheck()))" />
             </div>
           </div>
 
           <div v-else-if="step === 'share'" data-testid="page-share">
             <h1>{{ t('onb.share.title') }}</h1>
-            <p class="lede">{{ t('share.nothing_yet') }}</p>
+            <p class="lede">{{ t(view.consent_covered ? 'share.agreed' : 'share.nothing_yet') }}</p>
             <ShareFacts :view="view" />
           </div>
 
@@ -112,7 +115,8 @@ onMounted(() => once(() => act('state')))
             <dl class="facts panel">
               <div>
                 <dt>{{ t('onb.talk') }}</dt>
-                <dd v-if="view.hotkey.state === 'global'">{{ t('onb.talk.hold') }} <Kbd :keys="view.talk_display" /> {{ t('onb.talk.anywhere') }}</dd>
+                <dd v-if="view.speech.state === 'off'" data-testid="talk-off">{{ t('onb.talk.off') }}</dd>
+                <dd v-else-if="view.hotkey.state === 'global'">{{ t('onb.talk.hold') }} <Kbd :keys="view.talk_display" /> {{ t('onb.talk.anywhere') }}</dd>
                 <dd v-else-if="view.hotkey.state === 'wayland'">{{ t('talk.wayland') }}</dd>
                 <dd v-else>{{ format('talk.failed', { detail: view.hotkey.detail }) }}</dd>
               </div>
@@ -132,7 +136,7 @@ onMounted(() => once(() => act('state')))
       </div>
       <footer class="foot">
         <div class="col">
-          <button v-if="step === 'agent'" type="button" class="btn quiet" data-action="later" @click="once(() => act('later'))">{{ t('onb.later') }}</button>
+          <button v-if="step === 'agent'" type="button" class="btn quiet" data-action="later" :disabled="busy" @click="once(() => act('later'))">{{ t('onb.later') }}</button>
           <button v-else-if="flow.can_back" type="button" class="btn quiet" data-action="back" @click="once(() => act('back'))">{{ t('onb.back') }}</button>
           <span class="grow"></span>
           <button v-if="step === 'agent'" type="button" class="btn pri" data-action="next" :disabled="busy" @click="toShare()">

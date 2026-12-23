@@ -191,13 +191,13 @@ describe('KeyField', () => {
     await w.get('[data-testid="key-save"]').trigger('click')
     await flushPromises()
   }
-  it.each(['valid', 'limited', 'not-verified'])('a %s key is saved and leaves the field', async (verdict) => {
-    const { api, w } = field({ keyCheck: vi.fn(async () => verdict) })
+  it('a valid key is saved and leaves the field', async () => {
+    const { api, w } = field()
     await enter(w, ` ${KEY}\n`)
     expect(api.keyCheck).toHaveBeenCalledWith('OPENAI_API_KEY', KEY)
     expect(api.keySet).toHaveBeenCalledWith('OPENAI_API_KEY', KEY)
     expect((w.get('input').element as HTMLInputElement).value).toBe('')
-    expect(w.emitted('saved')![0]).toEqual([verdict])
+    expect(w.emitted('saved')).toHaveLength(1)
   })
   it('a refused key is never saved', async () => {
     const { api, w } = field({ keyCheck: vi.fn(async () => 'refused') })
@@ -206,7 +206,14 @@ describe('KeyField', () => {
     expect(w.get('[role="alert"]').text()).toContain('OpenAI did not accept this key')
     expect(w.find('[data-testid="key-force"]').exists()).toBe(false)
   })
-  it.each([['answers unreachable', async () => 'unreachable'], ['fails', async () => { throw 'no brain' }]])('a check that %s keeps the key only when asked to', async (_n, check) => {
+  it('says that an account has no credit before the key is used', async () => {
+    const { api, w } = field({ keyCheck: vi.fn(async () => 'limited') })
+    await enter(w, KEY)
+    expect(api.keySet).not.toHaveBeenCalled()
+    expect(w.get('[role="alert"]').text()).toContain('no credit left')
+    expect(w.get('[data-testid="key-force"]').text()).toBe('Save it anyway')
+  })
+  it.each([['answers unreachable', async () => 'unreachable'], ['says nothing about the key', async () => 'not-verified'], ['finds no credit', async () => 'limited'], ['fails', async () => { throw 'no brain' }]])('a check that %s keeps the key only when asked to', async (_n, check) => {
     const { api, w } = field({ keyCheck: vi.fn(check) })
     await enter(w, KEY)
     expect(api.keySet).not.toHaveBeenCalled()
@@ -231,6 +238,12 @@ describe('KeyField', () => {
     await flushPromises()
     expect(api.keySet).not.toHaveBeenCalled()
     expect((w.get('input').element as HTMLInputElement).value).toBe('')
+  })
+  it('names the page when it cannot be opened', async () => {
+    const { w } = field({ openKeyPage: vi.fn(async () => { throw 'no xdg-open' }) })
+    await w.get('[data-testid="key-page"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[role="alert"]').text()).toContain('Go to platform.openai.com/api-keys')
   })
   it('opens the page where a key is made', async () => {
     const { api, w } = field()
@@ -302,7 +315,12 @@ describe('TaskResult', () => {
   it('a key problem leads to the key', async () => {
     const w = show({ state: 'failed', error: 'HTTP 401', lines: [] })
     await w.get('[data-testid="fix-key"]').trigger('click')
-    expect(w.emitted('settings')).toHaveLength(1)
+    expect(w.emitted('settings')).toEqual([['model']])
+  })
+  it('a missing speech service leads to the voice settings', async () => {
+    const w = show({ state: 'failed', error: 'No speech key. See Settings.', lines: [], text: '' }, { canRun: false })
+    await w.get('[data-testid="fix-speech"]').trigger('click')
+    expect(w.emitted('settings')).toEqual([['voice']])
   })
   it('a spoken request without words cannot run again', () => {
     expect(show({ text: '' }).find('[data-testid="again"]').exists()).toBe(false)

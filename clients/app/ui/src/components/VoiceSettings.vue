@@ -4,16 +4,24 @@ import type { Api } from '../api'
 import { format, t } from '../i18n'
 import { comboFromEvent } from '../shortcut'
 import type { SettingsView, SpeechProgress, SpeechStatus } from '../types'
+import KeyField from './KeyField.vue'
 import Kbd from './Kbd.vue'
 import SelectMenu from './SelectMenu.vue'
 import SwitchRow from './SwitchRow.vue'
 
 // Settings, Voice: the talk shortcut, who turns speech into text, spoken answers.
 const props = defineProps<{
-  api: Pick<Api, 'speechStatus' | 'speechInstall' | 'speechCancel' | 'speechRemove' | 'onSpeech'>
+  api: Pick<Api, 'speechStatus' | 'speechInstall' | 'speechCancel' | 'speechRemove' | 'onSpeech' | 'keySet' | 'keyCheck' | 'openKeyPage' | 'settingsGet'>
   view: SettingsView
 }>()
-const emit = defineEmits<{ set: [Record<string, unknown>] }>()
+const emit = defineEmits<{ set: [Record<string, unknown>]; changed: [SettingsView] }>()
+const NAMES: Record<string, string> = { 'parakeet:v3': 'Parakeet v3', 'canary:180m-flash': 'Canary 180M Flash', 'whisper:small': 'Whisper Small', 'whisper:turbo': 'Whisper Turbo' }
+const openai = computed(() => props.view.providers.find((p) => p.id === 'openai'))
+const note = computed(() => {
+  const x = props.view.speech
+  return x.state === 'service' ? format('stt.service.note', { name: x.name }) : t(x.state === 'here' ? 'stt.local.note' : 'stt.cloud.note')
+})
+const saved = async () => emit('changed', await props.api.settingsGet())
 const s = computed(() => props.view.settings)
 const recording = ref(false)
 const speech = ref<SpeechStatus | null>(null)
@@ -40,8 +48,11 @@ function onKey(e: KeyboardEvent) {
 const ready = (m: string) => speech.value?.models.some(([id, ok]) => id === m && ok) ?? false
 const downloaded = computed(() => props.view.speech_models.filter(ready))
 const source = computed(() => (s.value.stt === '' ? 'default' : s.value.stt === 'whisper-local' ? 'whisper' : 'model'))
+/** This copy of the brain cannot run them, so there is nothing to download either. */
+const noModels = computed(() => !!speech.value && speech.value.runtime.state !== 'ready')
 const sources = computed(() => {
   const none = !downloaded.value.length && source.value !== 'model'
+  if (none && noModels.value) return [{ id: 'default', label: t('stt.default') }, { id: 'whisper', label: t('stt.whisper'), hint: t('stt.whisper.hint') }]
   return [
     { id: 'default', label: t('stt.default') },
     { id: 'model', label: t('stt.local_model'), disabled: none, hint: none ? t('stt.local_model.none') : undefined },
@@ -126,7 +137,11 @@ onBeforeUnmount(() => {
   <div class="fld">
     <span class="lb">{{ t('stt.title') }}</span>
     <SelectMenu data-testid="stt" :name="t('stt.title')" :options="sources" :model-value="source" @update:model-value="setSource" />
-    <p class="mute sm gap-ts" data-testid="stt-note">{{ t(view.voice_local ? 'stt.local.note' : 'stt.cloud.note') }}</p>
+    <template v-if="view.speech.state === 'off'">
+      <p class="mute sm gap-ts" data-testid="stt-note">{{ t(s.provider === 'local' ? 'stt.off.local' : 'stt.off') }}</p>
+      <div v-if="openai && s.provider !== 'local'" class="panel card"><KeyField :api="api" :provider="openai" :saved="false" :button="t('key.save')" @saved="saved" /></div>
+    </template>
+    <p v-else class="mute sm gap-ts" data-testid="stt-note">{{ note }}</p>
   </div>
   <div class="fld">
     <span class="lb">{{ t('stt.language') }}</span>
@@ -140,12 +155,12 @@ onBeforeUnmount(() => {
     </div>
   </div>
   <h2 class="grph">{{ t('stt.models') }}</h2>
-  <p v-if="speech?.runtime.state === 'unavailable'" class="mute sm">{{ t('stt.unavailable') }}</p>
+  <p v-if="noModels" class="mute sm">{{ t('stt.no_models') }}</p>
   <template v-else>
-    <p class="mute sm">{{ t(speech?.runtime.state === 'needs-runtime' ? 'stt.needs_runtime' : 'stt.models.hint') }}</p>
+    <p class="mute sm">{{ t('stt.models.hint') }}</p>
     <ul v-if="speech" class="grp panel gap-tm" data-testid="speech-models">
       <li v-for="[id] in speech.models" :key="id" class="opt" :data-model="id">
-        <span class="grow">{{ id }}<small>{{ state(id) }}</small></span>
+        <span class="grow">{{ NAMES[id] ?? id }}<small>{{ t('stt.about.' + id.replace(':', '-')) }}</small><small>{{ state(id) }}</small></span>
         <button v-if="id in progress" type="button" class="btn" data-action="cancel" @click="api.speechCancel()">{{ t('stt.cancel') }}</button>
         <button v-else-if="!ready(id)" type="button" class="btn" data-action="download" @click="download(id)">{{ t('stt.download') }}</button>
         <template v-else>
@@ -156,5 +171,5 @@ onBeforeUnmount(() => {
     </ul>
   </template>
   <p v-if="problem" class="err" role="alert">{{ problem }}</p>
-  <p class="mute sm gap-tm">{{ t('stt.restart') }} {{ format('voice.mic', { name: view.mic }) }}</p>
+  <p class="mute sm gap-tm">{{ t('stt.restart') }}</p>
 </template>

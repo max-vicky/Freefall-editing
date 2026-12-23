@@ -12,6 +12,7 @@
     "allow-boot",
     "allow-ask",
     "allow-stop-task",
+    "allow-ask-cancel",
     "allow-list-tasks",
     "allow-brain-status",
     "allow-key-status",

@@ -174,6 +174,11 @@ impl Bridge {
         self.shared.lock().unwrap().brain_url = Some(url.to_string());
     }
 
+    /// A task is running now.
+    pub fn busy(&self) -> bool {
+        self.shared.lock().unwrap().stop.is_some()
+    }
+
     pub fn set_owner(&self, token: Option<OwnerToken>) {
         self.shared.lock().unwrap().owner = token;
     }

@@ -7,7 +7,7 @@ import OnboardingView from './components/OnboardingView.vue'
 import SettingsPage from './components/SettingsView.vue'
 import TitleBar from './components/TitleBar.vue'
 import { thread } from './history'
-import { langFromLocale, setLang, t } from './i18n'
+import { format, langFromLocale, setLang, t } from './i18n'
 import type { AppError, BrainStatus, HistoryEntry, ModeName, OverlayModel, SettingsTab, SettingsView, TaskInfo } from './types'
 
 // The API is injectable so the tests run without Tauri.
@@ -34,6 +34,15 @@ const overlay = ref<OverlayModel | null>(null)
 const text = ref('')
 const mode = ref<ModeName>('dry-run')
 const app = ref('')
+/** A draft moved aside by a suggestion or a plan to run; back in the box after that request. */
+const aside = ref('')
+let filled = ''
+let dropped = false
+/** Drive was picked while it was off: allowing it in Settings completes the choice. */
+let wantsDrive = false
+const retrying = ref<'' | 'busy' | 'failed'>('')
+/** A newer version the daily check found. */
+const newer = ref('')
 const pending = ref<{ text: string; mode: ModeName; app: string | null } | null>(null)
 const error = ref<{ key: string; detail: string | null } | null>(null)
 
@@ -48,7 +57,7 @@ const gate = computed<'key' | 'brain' | 'consent' | null>(() => {
   const v = view.value
   if (!v) return null
   if (!v.model_ready) return 'key'
-  if (brain.value.state === 'disconnected') return 'brain'
+  if (brain.value.state === 'disconnected' || retrying.value === 'busy') return 'brain'
   return v.consent_covered ? null : 'consent'
 })
 const uid = (t: TaskInfo) => `${run.value}-${t.id}`
@@ -61,12 +70,21 @@ const latest = computed(() => {
 
 function upsert(task: TaskInfo) {
   const i = live.value.findIndex((x) => x.id === task.id)
+  const ended = i >= 0 && live.value[i]!.state === 'running' && task.state !== 'running'
   if (i >= 0) live.value[i] = { ...task, started_ms: live.value[i]!.started_ms }
   else live.value.push({ ...task, started_ms: Date.now() })
+  // The Stop button that had the focus is gone.
+  if (ended) void nextTick(focused)
 }
 function applyView(v: SettingsView) {
   view.value = v
+  const solved = { 'error.no_key': v.model_ready, 'error.consent': v.consent_covered }[error.value?.key ?? '']
+  if (solved) error.value = null
   if (v.settings.language) setLang(v.settings.language)
+  if (wantsDrive && v.settings.drive_consent) {
+    wantsDrive = false
+    mode.value = 'drive'
+  }
   const acts = mode.value === 'background' || mode.value === 'drive'
   if ((mode.value === 'drive' && !v.settings.drive_consent) || (scripted.value && acts)) mode.value = 'dry-run'
 }
@@ -82,6 +100,7 @@ async function loadSettings(tries = 1) {
 }
 
 async function refused(e: AppError) {
+  if (e.code === 'cancelled') return
   error.value = { key: 'error.' + e.code, detail: e.detail }
   // A missing key or consent has its own panel; the settings say which one.
   if (e.code === 'no_key' || e.code === 'consent') await loadSettings()
@@ -93,17 +112,38 @@ async function refused(e: AppError) {
 async function ask(words: string, m: ModeName, inApp: string | null, draft = false) {
   if (pending.value) return
   error.value = null
+  dropped = false
   pending.value = { text: words, mode: m, app: inApp }
   try {
     const id = await props.api.ask(words, m, inApp)
-    if (draft && text.value.trim() === words) text.value = ''
+    if (draft && text.value.trim() === words) {
+      text.value = aside.value
+      aside.value = ''
+    }
     // The first event may still be on its way.
     if (!live.value.some((x) => x.id === id)) upsert({ id, text: words, mode: m, app: inApp, state: 'running', lines: [], error: null })
+    if (dropped) void props.api.stopTask(id)
   } catch (e) {
     await refused(asAppError(e))
   } finally {
     pending.value = null
   }
+}
+/** Put words in the box to send; what the user was writing comes back afterwards. */
+function fill(words: string) {
+  if (text.value.trim() && text.value !== filled) aside.value = text.value
+  text.value = filled = words
+}
+/** The user's own words again, in place of the ones put in the box. */
+function restore() {
+  text.value = aside.value
+  aside.value = ''
+  void nextTick(() => home.value?.focus())
+}
+/** Stop, before the task has started. */
+function drop() {
+  dropped = true
+  void props.api.askCancel()
 }
 function again(e: HistoryEntry) {
   page.value = 'home'
@@ -111,15 +151,16 @@ function again(e: HistoryEntry) {
 }
 /** A plan that looked right, now for real. Background needs one app to work in. */
 async function act(e: HistoryEntry) {
+  // From History the app chosen on Home is out of sight: it is asked for, never assumed.
+  const inApp = e.app || (page.value === 'home' ? app.value : '')
   page.value = 'home'
   mode.value = 'background'
-  const inApp = e.app || app.value
   if (inApp) {
     app.value = inApp
     void ask(e.text, 'background', inApp)
     return
   }
-  text.value = e.text
+  fill(e.text)
   await nextTick()
   home.value?.chooseApp()
 }
@@ -128,12 +169,17 @@ function stop(id: string) {
   if (task) void props.api.stopTask(task.id)
 }
 async function retry() {
-  brain.value = { state: 'checking' }
+  retrying.value = 'busy'
   try {
     brain.value = await props.api.brainStatus(true)
   } catch (e) {
     brain.value = { state: 'disconnected', detail: asAppError(e).detail ?? String(e) }
   }
+  retrying.value = brain.value.state === 'disconnected' ? 'failed' : ''
+}
+function locked() {
+  wantsDrive = true
+  settings('control')
 }
 function settings(to: SettingsTab) {
   tab.value = to
@@ -143,6 +189,10 @@ function open(p: 'history' | 'settings') {
   before.value = page.value
   if (p === 'settings') settings('model')
   else page.value = p
+}
+function leave() {
+  wantsDrive = false
+  page.value = 'home'
 }
 async function loadHistory() {
   try {
@@ -155,6 +205,20 @@ async function cleared() {
   live.value = live.value.filter((x) => x.state === 'running')
   await loadHistory()
 }
+const DAY = 24 * 3600_000
+/** The daily check, when it is on: at the start and while the app stays open. */
+async function daily() {
+  if (!view.value?.settings.update_daily || Date.now() - Number(localStorage.getItem('update-checked') ?? 0) < DAY) return
+  try {
+    const r = await props.api.updateCheck()
+    if (r.status === 'error') return
+    localStorage.setItem('update-checked', String(Date.now()))
+    newer.value = r.status === 'available' ? (r.version ?? '') : ''
+  } catch {
+    // Offline: the next hour tries again.
+  }
+}
+let hourly = 0
 async function setup() {
   try {
     await props.api.onboarding('restart')
@@ -232,9 +296,12 @@ onMounted(async () => {
   await loadSettings(6)
   onboarding.value = !!view.value && !view.value.settings.onboarded
   loaded.value = true
+  void daily()
+  hourly = window.setInterval(daily, 3600_000)
 })
 onBeforeUnmount(() => {
   gone = true
+  clearInterval(hourly)
   removeEventListener('focus', opened)
   removeEventListener('keydown', onTab)
   unlisten.forEach((f) => f())
@@ -249,19 +316,19 @@ onBeforeUnmount(() => {
       <div v-if="loaded" class="body"><p class="err" role="alert">{{ t('error.settings') }}</p></div>
     </template>
     <HistoryView
-      v-else-if="page === 'history'" :api="props.api" :can-run="!gate" :can-act="!scripted" @back="page = before" @again="again" @act="act"
-      @settings="settings('model')" @cleared="cleared"
+      v-else-if="page === 'history'" :api="props.api" :can-run="!gate" :can-act="!scripted" :tasks="live" :run="run" @stop="stop" @back="page = before" @again="again" @act="act"
+      @settings="settings" @cleared="cleared"
     />
     <SettingsPage
-      v-else-if="page === 'settings'" v-model:tab="tab" :api="props.api" :view="view" @changed="applyView" @back="page = 'home'"
+      v-else-if="page === 'settings'" v-model:tab="tab" :api="props.api" :view="view" @changed="applyView" @back="leave"
       @history="open('history')" @setup="setup"
     />
     <template v-else>
-      <TitleBar :api="props.api" @go="open" />
+      <TitleBar :api="props.api" :note="newer && format('update.available', { v: newer })" @go="open" />
       <HomeView
         ref="home" v-model:text="text" v-model:mode="mode" v-model:app="app" :api="props.api" :view="view" :brain="brain" :modes="modes"
-        :gated="gated" :gate="gate" :tasks="tasks" :latest="latest" :pending="pending" :live="overlay" :error="error"
-        @ask="(v) => ask(v, mode, app || null, true)" @stop="stop" @again="again" @act="act" @error="(key, detail) => refused({ code: key.replace('error.', '') as AppError['code'], detail })"
+        :gated="gated" :gate="gate" :tasks="tasks" :latest="latest" :pending="pending" :live="overlay" :error="error" :aside="!!aside" :retrying="retrying"
+        @ask="(v) => ask(v, mode, app || null, true)" @stop="stop" @drop="drop" @fill="fill" @restore="restore" @locked="locked" @again="again" @act="act" @error="(key, detail) => refused({ code: key.replace('error.', '') as AppError['code'], detail })"
         @settings="settings" @accepted="applyView" @saved="loadSettings()" @retry="retry" @history="open('history')"
       />
     </template>

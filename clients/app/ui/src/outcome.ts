@@ -37,7 +37,7 @@ export function readLines(lines: string[]): Outcome {
   return o
 }
 
-export type FailureKind = 'no_window' | 'brain' | 'time' | 'key' | 'limit' | 'other'
+export type FailureKind = 'no_window' | 'brain' | 'time' | 'unheard' | 'declined' | 'speech' | 'key' | 'limit' | 'other'
 
 /** What went wrong, from the reason the backend gives. */
 export function failure(error: string | null): { kind: FailureKind; app: string } {
@@ -46,6 +46,9 @@ export function failure(error: string | null): { kind: FailureKind; app: string 
   if (app) return { kind: 'no_window', app: app[1]! }
   if (/cannot reach the brain|brain closed|connection (refused|reset)/i.test(e)) return { kind: 'brain', app: '' }
   if (/timed out before the task ended/i.test(e)) return { kind: 'time', app: '' }
+  if (e.startsWith('no screen sent')) return { kind: 'declined', app: '' }
+  if (/^no (audio|speech heard)/i.test(e)) return { kind: 'unheard', app: '' }
+  if (/\bspeech key\b|^no key for .* speech|^pick a speech model|^voice is off/i.test(e)) return { kind: 'speech', app: '' }
   if (/\b(401|403)\b|invalid.{0,12}api.?key|no \w+ API key|no key for |re-enter the key/i.test(e)) return { kind: 'key', app: '' }
   if (/\b(402|429)\b|quota|rate limit|insufficient.{0,10}(credit|balance)/i.test(e)) return { kind: 'limit', app: '' }
   return { kind: 'other', app: '' }

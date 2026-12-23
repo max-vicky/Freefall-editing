@@ -31,7 +31,7 @@ export interface Boot {
 
 /** A refusal from the Rust side: a stable code the UI translates. */
 export interface AppError {
-  code: 'no_key' | 'starting' | 'drive_gated' | 'busy' | 'empty' | 'backend' | 'brain' | 'generic' | 'pick_app' | 'no_apps' | 'consent' | 'mic' | 'drive_owner'
+  code: 'no_speech' | 'cancelled' | 'no_key' | 'starting' | 'drive_gated' | 'busy' | 'empty' | 'backend' | 'brain' | 'generic' | 'pick_app' | 'no_apps' | 'consent' | 'mic' | 'drive_owner'
   detail: string | null
 }
 
@@ -75,7 +75,6 @@ export interface Provider {
   vendor: string
   key_account: string | null
   default_model: string
-  key_hint: string
   key_page: string | null
 }
 
@@ -115,6 +114,12 @@ export interface SettingsView {
   consent_covered: boolean
   /** The chosen model has its key, or needs none. */
   model_ready: boolean
+  /** Where the chosen model's key is; null when it needs none. */
+  key_state: 'saved' | 'environment' | 'missing' | 'unreadable' | null
+  /** The user runs the brain: these settings do not say who receives data. */
+  own_brain: boolean
+  /** Who turns speech into text; off: talking cannot work yet. */
+  speech: { state: 'here' } | { state: 'service'; name: string } | { state: 'off' } | { state: 'unknown' }
   hotkey: HotkeySupport
   talk_display: string
   layouts: number

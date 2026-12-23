@@ -14,6 +14,7 @@ const props = defineProps<{
   api: Pick<Api, 'keySet' | 'keyCheck' | 'openKeyPage' | 'acceptConsent'>
   view: SettingsView
   brain: BrainStatus
+  retrying?: '' | 'busy' | 'failed'
 }>()
 const emit = defineEmits<{ settings: [tab: 'model' | 'control']; accepted: [SettingsView]; saved: []; retry: [] }>()
 const provider = computed(() => props.view.providers.find((p) => p.id === props.view.settings.provider)!)
@@ -43,17 +44,18 @@ async function accept() {
       <h1>{{ t('gate.brain.title') }}</h1>
       <p class="mute">{{ t(own ? 'gate.brain.text' : 'gate.brain.text.own') }}</p>
       <div class="rowf gap-t">
-        <button type="button" class="btn pri" data-testid="retry" @click="emit('retry')">{{ t('brain.retry') }}</button>
+        <button type="button" class="btn pri" data-testid="retry" :aria-disabled="retrying === 'busy'" @click="retrying !== 'busy' && emit('retry')">{{ t(retrying === 'busy' ? 'brain.checking' : 'brain.retry') }}</button>
         <button v-if="!own" type="button" class="btn" @click="emit('settings', 'control')">{{ t('gate.brain.settings') }}</button>
       </div>
+      <p v-if="retrying === 'failed'" class="err" role="alert">{{ t('brain.still') }}</p>
       <div v-if="brain.state === 'disconnected'" class="log gap-ts">
         <button type="button" :aria-expanded="details" data-testid="tech" @click="details = !details"><Icon name="chevron-right" :size="14" />{{ t('tech.title') }}</button>
         <dl v-if="details" class="tech"><div><dt>{{ t('tech.problem') }}</dt><dd>{{ brain.detail }}</dd></div></dl>
       </div>
     </template>
     <template v-else>
-      <h1>{{ nobody ? t('gate.consent.local') : format('gate.consent.title', { name: view.recipients.join(', ') }) }}</h1>
-      <p class="mute">{{ nobody ? format('gate.consent.local.text', { name: provider.name }) : view.settings.consent_given ? format('gate.consent.switched', { name: provider.name }) : t('share.nothing_yet') }}</p>
+      <h1>{{ view.own_brain ? t('gate.consent.own') : nobody ? t('gate.consent.local') : format('gate.consent.title', { name: view.recipients.join(', ') }) }}</h1>
+      <p class="mute">{{ view.own_brain ? t('share.nothing_yet') : nobody ? format('gate.consent.local.text', { name: provider.name }) : view.settings.consent_given ? format('gate.consent.switched', { name: provider.name }) : t('share.nothing_yet') }}</p>
       <ShareFacts :view="view" />
       <p v-if="problem" class="err" role="alert">{{ problem }}</p>
       <div class="rowf gap-t">

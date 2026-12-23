@@ -25,7 +25,8 @@ clients/app/
   started is never stopped.
 - Bridge: runs `freefall-client-core`'s session against the brain with the OS backend (`freefall-linux`
   or `freefall-windows`, cfg-gated) or the fakes (`--fake`). One task at a time. Stop injects Esc twice into
-  the session's user-input monitor, so held input is released as the client already does.
+  the session's user-input monitor, so held input is released as the client already does. Stop also drops a
+  request that still waits for the brain to start (`ask_cancel`).
 - Keys: `keyring` crate (Keychain, Credential Manager, Secret Service), service `ai.freefall.app`,
   account = the env var name, as the macOS app. A key is written from the UI and never sent back; the
   only reader builds the brain's environment (plus `FREEFALL_APP_KEYS` with names only). Values print as
@@ -94,6 +95,8 @@ headless binaries set none of it and behave as before.
 - Push to talk: the microphone in the request box (hold) and a global shortcut (default Ctrl+Space; Ctrl+Shift+Space
   when several keyboard layouts are set, read from `setxkbmap` on Linux). The shortcut is registered from Rust
   with `tauri-plugin-global-shortcut` (press and release); no webview can register or listen to shortcuts.
+  Where nothing can turn speech into text (`Settings::speech`: no local model or server, no OpenAI key, no DeepSeek
+  planner), the microphone leads to that setting and the shortcut says so, before anything is recorded.
   Recorder in Settings; the backend validates it (one key, at least one modifier, no system combinations).
 - Wayland: no global shortcut. The UI says so and the microphone in the box is the way to talk. The GlobalShortcuts
   portal is not used yet.
@@ -104,9 +107,10 @@ headless binaries set none of it and behave as before.
   brain transcribes it, names the task, and runs it; "No speech heard" and busy errors end the voice task.
 - Spoken replies, off by default, behind a `Speaker` trait: `spd-say` on Linux (text passed after `--`),
   WinRT through the `tts` crate on Windows. Stopped by Esc twice, Stop and the talk key.
-- Speech to text settings: the brain's default, an on-device model, or a Whisper server on 127.0.0.1;
+- Speech to text settings: automatic (the brain's default), an on-device model, or a Whisper server on 127.0.0.1;
   a language code; the on-device model list, download with progress and cancel, and remove, through the
-  brain's own `freefall speech-model` command. Changing these restarts the brain this app started.
+  brain's own `freefall speech-model` command. Changing these restarts the brain this app started, once a
+  running task has ended.
 - Deviation from the plan: the `cpal` and `tts` crates are used on Windows only. On Linux they need the
   ALSA and speech-dispatcher development headers at build time (not installable here without sudo), so Linux
   drives `pw-record`/`arecord` and `spd-say` instead.
@@ -120,7 +124,7 @@ headless binaries set none of it and behave as before.
 - Agent page: provider menu, key paste into the credential store (never shown again), "Use my ChatGPT plan"
   (runs `codex login status` from trusted folders only and keeps one category), the Demo model (dry run or
   Guide only). A key is checked with its provider before it is saved: a refused key is not saved, and one that
-  could not be checked is saved only when the user says so.
+  could not be checked, or whose account has no credit, is saved only when the user says so.
 - Ready page: what this computer still needs, and a first dry run, offered only when a model can answer.
 - Permissions per OS: Linux checks the display, the portal (Wayland), AT-SPI, a tray host and a recorder;
   Windows has nothing to grant except the microphone and says the elevated-window Esc limit.
@@ -194,7 +198,7 @@ has run on GitHub. Tauri's own bundler downloads its tools (WiX, NSIS, linuxdepl
 |---|---|
 | `freefall-client-core` incl. draw, UI events, confirmations, audio | ran and passed on Linux |
 | `freefall-app-core`: 90 unit tests, 11 integration tests against the real brain (fake model), a scripted brain and its own tools | ran and passed on Linux |
-| UI: Vitest (118 tests, both languages), `vue-tsc`, `vite build` | ran and passed |
+| UI: Vitest (134 tests, both languages), `vue-tsc`, `vite build` | ran and passed |
 | Drive: consent and owner proof against the real brain and a stand-in; X11 Drive e2e (XTest, GTK fixture, takeover, Esc twice) under Xvfb | ran and passed (`clients/linux/scripts/e2e.sh`) |
 | Packaging: deb and rpm built, deb extracted and run under Xvfb; SHA256SUMS; actionlint and workflow policy | ran |
 | Tauri shell on Linux under Xvfb (no window manager, no compositor): popover, IPC, CSP, capabilities, overlay, pill, onboarding walk-through with the Demo model, history, settings (before the redesign of the popover), speech-model list from the real brain, shortcut recorder, Talk button and Ctrl+Space (tone microphone) through the real brain to a finished task | ran; screenshots in the session notes |

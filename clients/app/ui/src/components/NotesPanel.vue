@@ -4,7 +4,7 @@ import type { Api } from '../api'
 import { appLabel } from '../apps'
 import { format, t } from '../i18n'
 import type { NotesAnswer } from '../types'
-import Icon from './Icon.vue'
+import ConfirmRemove from './ConfirmRemove.vue'
 
 // One line per app that the model follows there. The brain keeps them.
 const props = defineProps<{ api: Pick<Api, 'notes'> }>()
@@ -40,7 +40,7 @@ onMounted(() => send('list'))
   <ul v-if="rows.length" class="grp panel gap-tm" data-testid="notes">
     <li v-for="[name, lines] in rows" :key="name" class="opt">
       <span class="grow">{{ appLabel(name) }}<small v-for="l in lines" :key="l">{{ l }}</small></span>
-      <button type="button" class="ib" :aria-label="format('privacy.notes.remove', { app: appLabel(name) })" :title="format('privacy.notes.remove', { app: appLabel(name) })" @click="send('remove', name)"><Icon name="trash-2" /></button>
+      <ConfirmRemove :label="t('stt.remove')" :name="format('privacy.notes.remove', { app: appLabel(name) })" :question="t('privacy.notes.ask')" @yes="send('remove', name)" />
     </li>
   </ul>
   <form class="rowf nadd gap-tm" @submit.prevent="add">

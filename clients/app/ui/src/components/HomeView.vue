@@ -4,7 +4,7 @@ import type { Api } from '../api'
 import { appLabel } from '../apps'
 import { dayLabel } from '../history'
 import { format, t } from '../i18n'
-import type { BrainStatus, HistoryEntry, ModeName, OverlayModel, SettingsView } from '../types'
+import type { BrainStatus, HistoryEntry, ModeName, OverlayModel, SettingsView, SettingsTab } from '../types'
 import FreefallMark from './FreefallMark.vue'
 import GatePanel from './GatePanel.vue'
 import Icon from './Icon.vue'
@@ -28,13 +28,16 @@ const props = defineProps<{
   pending: { text: string; mode: ModeName; app: string | null } | null
   live: OverlayModel | null
   error: { key: string; detail: string | null } | null
+  /** The user's own draft was moved aside for other words. */
+  aside: boolean
+  retrying: '' | 'busy' | 'failed'
 }>()
 const text = defineModel<string>('text', { required: true })
 const mode = defineModel<ModeName>('mode', { required: true })
 const app = defineModel<string>('app', { required: true })
 const emit = defineEmits<{
   ask: [string]; stop: [string]; again: [HistoryEntry]; act: [HistoryEntry]; error: [string, string | null]
-  settings: ['model' | 'control' | 'privacy']; accepted: [SettingsView]; saved: []; retry: []; history: []
+  settings: [SettingsTab]; accepted: [SettingsView]; saved: []; retry: []; history: []; drop: []; fill: [string]; restore: []; locked: []
 }>()
 const SHOWN = 30
 
@@ -54,6 +57,7 @@ const suggestions = computed(() => [
   { icon: 'globe' as const, text: t('try.show') },
 ])
 const who = computed(() => {
+  if (props.view.own_brain) return t('who.own')
   const name = props.view.recipients.join(', ')
   if (!name) return t('who.nobody')
   return app.value ? format('who.app', { name, app: appLabel(app.value) }) : format('who.screen', { name })
@@ -65,7 +69,7 @@ const day = (i: number) => {
 const dayText = (d: string) => (d === 'today' || d === 'yesterday' ? t('history.' + d) : d)
 
 function suggest(s: string) {
-  text.value = s
+  emit('fill', s)
   box.value?.focus()
 }
 /** New words at the end stay in view, unless the user has scrolled up to read. */
@@ -86,10 +90,15 @@ defineExpose({ focus: () => box.value?.focus(), chooseApp: () => box.value?.choo
   <div ref="page" class="body">
     <div class="col" :class="{ talks: talks && !gate }">
       <GatePanel
-        v-if="gate" :gate="gate" :api="api" :view="view" :brain="brain" @settings="(s) => emit('settings', s)"
+        v-if="gate" :gate="gate" :api="api" :view="view" :brain="brain" :retrying="retrying" @settings="(s) => emit('settings', s)"
         @accepted="(v) => emit('accepted', v)" @saved="emit('saved')" @retry="emit('retry')"
       />
-      <template v-else-if="talks">
+      <!-- A task that already runs goes on, and can be stopped, whatever stands before the next one. -->
+      <div v-if="gate && last?.state === 'running'" class="sec">
+        <h2 class="sech">{{ t('home.now') }}</h2>
+        <TaskResult class="panel res" :entry="last" :live="live" title @stop="emit('stop', last.uid)" />
+      </div>
+      <template v-if="!gate && talks">
         <button v-if="tasks.length > SHOWN" type="button" class="btn quiet" @click="emit('history')">{{ t('talks.older') }}</button>
         <template v-for="(e, i) in shown" :key="e.uid">
           <p v-if="day(i)" class="day">{{ dayText(day(i)) }}</p>
@@ -98,13 +107,13 @@ defineExpose({ focus: () => box.value?.focus(), chooseApp: () => box.value?.choo
             <FreefallMark :size="24" />
             <TaskResult
               :entry="e" :live="live" :brief="e.uid !== latest" :can-act="!scripted" can-run
-              @stop="emit('stop', e.uid)" @again="emit('again', e)" @act="emit('act', e)" @settings="emit('settings', 'model')"
+              @stop="emit('stop', e.uid)" @again="emit('again', e)" @act="emit('act', e)" @settings="(s) => emit('settings', s)"
             />
           </div>
         </template>
         <template v-if="waiting">
           <p class="me">{{ waiting.text }}</p>
-          <div class="bot"><FreefallMark :size="24" /><TaskResult :entry="waiting" starting /></div>
+          <div class="bot"><FreefallMark :size="24" /><TaskResult :entry="waiting" starting @stop="emit('drop')" /></div>
         </template>
         <div v-if="!tasks.length && !waiting" class="bot">
           <FreefallMark :size="24" />
@@ -115,18 +124,18 @@ defineExpose({ focus: () => box.value?.focus(), chooseApp: () => box.value?.choo
           </div>
         </div>
       </template>
-      <template v-else>
+      <template v-else-if="!gate">
         <RequestBox
           ref="box" v-model:text="text" v-model:mode="mode" v-model:app="app" big :api="api" :view="view" :modes="modes" :gated="gated"
           :scripted="scripted" :listening="live?.state === 'listening'" :pending="pending !== null" :error="error"
-          @submit="(v) => emit('ask', v)" @error="(k, d) => emit('error', k, d)" @locked="emit('settings', 'control')"
+          @submit="(v) => emit('ask', v)" @error="(k, d) => emit('error', k, d)" :aside="aside" @restore="emit('restore')" @voice="emit('settings', 'voice')" @locked="emit('locked')"
         />
         <div v-if="waiting || last" class="sec">
           <h2 class="sech">{{ t(waiting || last?.state === 'running' ? 'home.now' : 'home.last') }}</h2>
-          <TaskResult v-if="waiting" class="panel res" :entry="waiting" title starting />
+          <TaskResult v-if="waiting" class="panel res" :entry="waiting" title starting @stop="emit('drop')" />
           <TaskResult
             v-else-if="last" class="panel res" :key="last.uid" :entry="last" :live="live" title can-run :can-act="!scripted"
-            @stop="emit('stop', last.uid)" @again="emit('again', last)" @act="emit('act', last)" @settings="emit('settings', 'model')"
+            @stop="emit('stop', last.uid)" @again="emit('again', last)" @act="emit('act', last)" @settings="(s) => emit('settings', s)"
           />
         </div>
         <div v-else class="sec">
@@ -142,7 +151,7 @@ defineExpose({ focus: () => box.value?.focus(), chooseApp: () => box.value?.choo
         <RequestBox
           ref="box" v-model:text="text" v-model:mode="mode" v-model:app="app" :api="api" :view="view" :modes="modes" :gated="gated"
           :scripted="scripted" :listening="live?.state === 'listening'" :pending="pending !== null" :error="error"
-          @submit="(v) => emit('ask', v)" @error="(k, d) => emit('error', k, d)" @locked="emit('settings', 'control')"
+          @submit="(v) => emit('ask', v)" @error="(k, d) => emit('error', k, d)" :aside="aside" @restore="emit('restore')" @voice="emit('settings', 'voice')" @locked="emit('locked')"
         />
         <div class="who"><button type="button" data-testid="who" @click="emit('settings', 'privacy')"><Icon name="eye" /><span class="grow">{{ who }}</span><Icon name="chevron-right" /></button></div>
       </div>

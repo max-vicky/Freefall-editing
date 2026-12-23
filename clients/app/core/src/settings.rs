@@ -152,6 +152,39 @@ impl Settings {
     }
 }
 
+/// Who turns speech into text. The brain decides it with the same rules at its
+/// start (`serve_notes` and `keep_local` in the Python package).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum Speech {
+    /// A model or a Whisper server on this computer.
+    Here,
+    /// This company gets the recording.
+    Service { name: &'static str },
+    /// Nobody: talking cannot work yet.
+    Off,
+    /// The user's own brain or its configuration decides.
+    Unknown,
+}
+
+impl Settings {
+    /// `has_key`: a key the brain would be given, by the name of its variable.
+    pub fn speech(&self, has_key: &dyn Fn(&str) -> bool) -> Speech {
+        if self.voice_local() {
+            Speech::Here
+        } else if self.provider == "local" {
+            // A model on this computer keeps the voice here too, whatever keys there are.
+            Speech::Off
+        } else if has_key("OPENAI_API_KEY") {
+            Speech::Service { name: "OpenAI" }
+        } else if self.provider == "deepseek" && has_key("DEEPSEEK_API_KEY") {
+            Speech::Service { name: "DeepSeek" }
+        } else {
+            Speech::Off
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct SettingsStore {
     path: Option<PathBuf>,
@@ -230,6 +263,31 @@ mod tests {
         let d = std::env::temp_dir().join(format!("ff-settings-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn speech_needs_a_key_for_it_or_a_model_here() {
+        let with = |provider: &str, stt: &str, keys: &[&str]| {
+            Settings {
+                provider: provider.into(),
+                stt: stt.into(),
+                ..Default::default()
+            }
+            .speech(&|k| keys.contains(&k))
+        };
+        assert_eq!(with("anthropic", "", &["ANTHROPIC_API_KEY"]), Speech::Off);
+        let openai = Speech::Service { name: "OpenAI" };
+        assert_eq!(with("anthropic", "", &["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]), openai);
+        assert_eq!(with("deepseek", "", &["DEEPSEEK_API_KEY", "OPENAI_API_KEY"]), openai);
+        let deepseek = Speech::Service { name: "DeepSeek" };
+        assert_eq!(with("deepseek", "", &["DEEPSEEK_API_KEY"]), deepseek);
+        assert_eq!(
+            with("anthropic", "", &["DEEPSEEK_API_KEY"]),
+            Speech::Off,
+            "not the planner"
+        );
+        assert_eq!(with("local", "", &["OPENAI_API_KEY"]), Speech::Off);
+        assert_eq!(with("local", "whisper-local", &[]), Speech::Here);
     }
 
     #[test]

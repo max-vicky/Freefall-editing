@@ -10,13 +10,13 @@ export const settings = (over: Partial<Settings> = {}): Settings => ({
 })
 
 export const providers = [
-  { id: 'openai', name: 'OpenAI', vendor: 'openai', key_account: 'OPENAI_API_KEY', default_model: 'gpt', key_hint: '', key_page: 'https://platform.openai.com/api-keys' },
-  { id: 'chatgpt', name: 'ChatGPT plan', vendor: 'chatgpt', key_account: null, default_model: 'default', key_hint: '', key_page: null },
-  { id: 'demo', name: 'Demo', vendor: 'fake', key_account: null, default_model: 'demo', key_hint: '', key_page: null },
+  { id: 'openai', name: 'OpenAI', vendor: 'openai', key_account: 'OPENAI_API_KEY', default_model: 'gpt', key_page: 'https://platform.openai.com/api-keys' },
+  { id: 'chatgpt', name: 'ChatGPT plan', vendor: 'chatgpt', key_account: null, default_model: 'default', key_page: null },
+  { id: 'demo', name: 'Demo', vendor: 'fake', key_account: null, default_model: 'demo', key_page: null },
 ]
 
 export const view = (over: Partial<SettingsView> = {}, s: Partial<Settings> = {}): SettingsView => ({
-  settings: settings(s), recipients: ['OpenAI'], consent_covered: true, model_ready: true, hotkey: { state: 'global' }, talk_display: 'Ctrl+Space',
+  settings: settings(s), recipients: ['OpenAI'], consent_covered: true, model_ready: true, key_state: 'saved', own_brain: false, speech: { state: 'service', name: 'OpenAI' }, hotkey: { state: 'global' }, talk_display: 'Ctrl+Space',
   layouts: 1, default_talk: 'ctrl+space', voice_local: false, providers, speech_models: ['parakeet:v3', 'whisper:small'],
   stt_languages: ['', 'en', 'nl'], mic: 'fake', recording: false, ...over,
 })
@@ -32,6 +32,7 @@ export function mockApi(over: Record<string, unknown> = {}) {
     boot: vi.fn(async () => ({ run: 7, lang: 'en', fake: false, backend: 'fake', modes: ['dry-run', 'background', 'guide', 'drive'], gated: ['drive'], brain: { state: 'connected' } })),
     ask: vi.fn(async () => 1),
     stopTask: vi.fn(async () => true),
+    askCancel: vi.fn(async () => {}),
     listTasks: vi.fn(async () => []),
     brainStatus: vi.fn(async () => ({ state: 'started' })),
     keyStatus: vi.fn(async () => ({ OPENAI_API_KEY: false })),

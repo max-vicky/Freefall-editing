@@ -4,7 +4,7 @@ import { appLabel } from '../apps'
 import { clock } from '../history'
 import { format, t } from '../i18n'
 import { failure, readLines } from '../outcome'
-import type { HistoryEntry, OverlayModel } from '../types'
+import type { HistoryEntry, OverlayModel, SettingsTab } from '../types'
 import Icon from './Icon.vue'
 import TechDetails from './TechDetails.vue'
 
@@ -22,7 +22,7 @@ const props = defineProps<{
   /** The model can act, so a plan can be done for real. */
   canAct?: boolean
 }>()
-const emit = defineEmits<{ stop: []; again: []; act: []; settings: [] }>()
+const emit = defineEmits<{ stop: []; again: []; act: []; settings: [SettingsTab] }>()
 const o = computed(() => readLines(props.entry.lines))
 const running = computed(() => props.starting || props.entry.state === 'running')
 const wrong = computed(() => failure(props.entry.error))
@@ -46,10 +46,10 @@ const status = computed(() => {
 const text = computed(() => {
   const e = props.entry
   if (props.starting) return t('result.starting.text')
-  if (e.state === 'running') return props.live?.say || t('result.live.' + e.mode)
+  if (e.state === 'running') return props.live?.say || t('result.live.' + (props.live?.state === 'listening' ? 'listening' : e.mode))
   if (e.state === 'failed') {
     const k = wrong.value.kind
-    return k === 'no_window' ? format('result.no_window.text', { app: appLabel(wrong.value.app) }) : k === 'other' ? (e.error ?? '') : t(`result.failed.${k}.text`)
+    return k === 'no_window' ? format('result.no_window.text', { app: appLabel(wrong.value.app) }) : k === 'other' ? (e.error ?? '').replace(/^provider error: /, '') : t(`result.failed.${k}.text`)
   }
   return o.value.say
 })
@@ -64,20 +64,21 @@ const meta = computed(() => {
   <div :data-state="starting ? 'starting' : entry.state" data-testid="result">
     <div v-if="title" class="top">
       <h2 class="grow wrap">{{ entry.text || t('history.voice') }}</h2>
-      <button v-if="running && !starting" type="button" class="btn" data-testid="stop" @click="emit('stop')"><Icon name="square" :size="14" />{{ t('tasks.stop') }}</button>
+      <button v-if="running" type="button" class="btn" data-testid="stop" @click="emit('stop')"><Icon name="square" :size="14" />{{ t('tasks.stop') }}</button>
     </div>
     <div class="runline">
       <p class="st" :class="running ? 'running' : partly ? 'partly' : entry.state" role="status">
         <span v-if="running" class="pulse"></span><Icon v-else-if="entry.state === 'failed' || partly" name="circle-alert" /><Icon v-else-if="entry.state === 'done'" name="check" />{{ status }}
       </p>
-      <button v-if="!title && running && !starting" type="button" class="btn" data-testid="stop" @click="emit('stop')"><Icon name="square" :size="14" />{{ t('tasks.stop') }}</button>
+      <button v-if="!title && running" type="button" class="btn" data-testid="stop" @click="emit('stop')"><Icon name="square" :size="14" />{{ t('tasks.stop') }}</button>
     </div>
     <p v-if="text" class="gap-ts wrap" data-testid="result-text">{{ text }}</p>
     <p v-if="running && !starting" class="mute sm gap-tm">{{ t('result.esc') }}</p>
     <p v-if="brief" class="mute sm gap-ts">{{ meta }}</p>
     <template v-else-if="!running">
-      <div v-if="canRun || wrong.kind === 'key'" class="acts">
-        <button v-if="wrong.kind === 'key'" type="button" class="btn" data-testid="fix-key" @click="emit('settings')">{{ t('result.fix_key') }}</button>
+      <div v-if="canRun || wrong.kind === 'key' || wrong.kind === 'speech'" class="acts">
+        <button v-if="wrong.kind === 'key'" type="button" class="btn" data-testid="fix-key" @click="emit('settings', 'model')">{{ t('result.fix_key') }}</button>
+        <button v-if="wrong.kind === 'speech'" type="button" class="btn" data-testid="fix-speech" @click="emit('settings', 'voice')">{{ t('result.fix_speech') }}</button>
         <button v-if="canRun && canAct && entry.text && entry.state === 'done' && entry.mode === 'dry-run'" type="button" class="btn" data-testid="act" @click="emit('act')">{{ t('result.act') }}</button>
         <button v-if="canRun && entry.text" type="button" class="btn" data-testid="again" @click="emit('again')"><Icon name="rotate-ccw" :size="14" />{{ t('history.again') }}</button>
       </div>

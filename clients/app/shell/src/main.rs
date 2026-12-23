@@ -13,11 +13,11 @@
 mod extra;
 mod system;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use freefall_app_core::brain::{self, BrainManager, BrainStatus};
-use freefall_app_core::bridge::{AppError, Bridge, BridgeConfig, EventSink, MODES, TaskInfo};
+use freefall_app_core::bridge::{AppError, Bridge, BridgeConfig, EventSink, MODES, TaskInfo, TaskState};
 use freefall_app_core::history::History;
 use freefall_app_core::hotkey::HotkeySupport;
 use freefall_app_core::i18n::{self, Lang};
@@ -27,7 +27,7 @@ use freefall_app_core::onboarding::Flow;
 use freefall_app_core::os::AppEntry;
 use freefall_app_core::os::{BackendFactory, FakeFactory, OsFactory};
 use freefall_app_core::overlay::OverlayModel;
-use freefall_app_core::settings::SettingsStore;
+use freefall_app_core::settings::{SettingsStore, Speech};
 use freefall_app_core::speech::{self, Voice};
 use freefall_app_core::voice::Ptt;
 use freefall_client_core::protocol::DEFAULT_BRAIN_URL;
@@ -66,6 +66,10 @@ pub(crate) struct App {
     starting: AtomicUsize,
     /// The brain in use is one the user started: it has its own keys.
     foreign_brain: AtomicBool,
+    /// Raised by Stop: a request that still waits for the brain is dropped.
+    cancelled: AtomicU64,
+    /// One settings change at a time: each one reads, merges and writes.
+    pub(crate) changing: Mutex<()>,
     /// When the popover last lost the focus (a click on the tray icon takes it).
     blurred: Mutex<Option<std::time::Instant>>,
 }
@@ -96,11 +100,41 @@ impl App {
         let Some(account) = freefall_app_core::models::provider(&s.provider).and_then(|p| p.key_account) else {
             return true;
         };
-        self.foreign_brain.load(Ordering::SeqCst)
+        self.own_brain()
             || (!s.auto_start_brain && !self.fake)
             // A store that cannot be read is not a missing key; the brain's start says what is wrong.
             || self.keys.has(account).unwrap_or(true)
             || std::env::var_os(account).is_some_and(|v| !v.is_empty())
+    }
+
+    /// The brain in use was started by the user, with its own model and keys.
+    pub(crate) fn own_brain(&self) -> bool {
+        self.foreign_brain.load(Ordering::SeqCst)
+    }
+
+    /// Who would turn speech into text now.
+    pub(crate) fn speech(&self) -> Speech {
+        let s = self.settings.get();
+        // A brain or a configuration of the user's own may name another service.
+        let named = std::env::var_os("FREEFALL_STT").is_some()
+            || std::env::home_dir()
+                .and_then(|h| std::fs::read_to_string(h.join(".config/freefall/config.toml")).ok())
+                .is_some_and(|t| t.contains("stt"));
+        if self.fake || (!s.voice_local() && (named || self.own_brain() || !s.auto_start_brain)) {
+            return Speech::Unknown;
+        }
+        s.speech(&|k| self.keys.has(k).unwrap_or(false) || std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+    }
+
+    /// Where the chosen model's key is; None when it needs none.
+    pub(crate) fn key_state(&self) -> Option<&'static str> {
+        let account = freefall_app_core::models::provider(&self.settings.get().provider)?.key_account?;
+        Some(match self.keys.has(account) {
+            Ok(true) => "saved",
+            _ if std::env::var_os(account).is_some_and(|v| !v.is_empty()) => "environment",
+            Ok(false) => "missing",
+            Err(_) => "unreadable",
+        })
     }
 
     /// A stable code when this request cannot start now, else None.
@@ -114,6 +148,13 @@ impl App {
     }
 }
 
+/// This failure means nothing answered at the brain's address.
+fn lost_brain(error: &str) -> bool {
+    ["cannot reach the brain", "brain closed the session"]
+        .iter()
+        .any(|x| error.contains(x))
+}
+
 struct Sink {
     app: AppHandle,
     settings: SettingsStore,
@@ -125,6 +166,12 @@ impl EventSink for Sink {
     fn task_changed(&self, task: &TaskInfo) {
         self.history.record(task);
         let _ = self.app.emit_to(POPOVER, "task-changed", task);
+        if task.state == TaskState::Failed && task.error.as_deref().is_some_and(lost_brain) {
+            // "Run this again" has to find a brain: look for it, and start it if this app may.
+            if let Some(app) = self.app.try_state::<Arc<App>>() {
+                start_brain(&self.app, &app, false);
+            }
+        }
     }
 
     fn said(&self, text: &str) {
@@ -260,7 +307,14 @@ async fn ask(app: State<'_, Arc<App>>, text: String, mode: String, app_name: Opt
         }
         // A saved key or a new model restarts the brain: the request waits for it instead of failing.
         let end = std::time::Instant::now() + ASK_WAIT;
-        while app.brain_starting() && std::time::Instant::now() < end {
+        let asked = app.cancelled.load(Ordering::SeqCst);
+        while app.brain_starting() && !app.bridge.busy() && std::time::Instant::now() < end {
+            if app.cancelled.load(Ordering::SeqCst) != asked {
+                return Err(AppError {
+                    code: "cancelled",
+                    detail: None,
+                });
+            }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         // Read again: the settings may have changed while it waited.
@@ -309,6 +363,12 @@ fn stop_task(app: State<'_, Arc<App>>, id: u64) -> bool {
     app.bridge.stop(id)
 }
 
+/// Stop pressed while the request still waits for the brain (it has no id yet).
+#[tauri::command]
+fn ask_cancel(app: State<'_, Arc<App>>) {
+    app.cancelled.fetch_add(1, Ordering::SeqCst);
+}
+
 #[tauri::command]
 fn list_tasks(app: State<'_, Arc<App>>) -> Vec<TaskInfo> {
     app.bridge.tasks()
@@ -327,13 +387,16 @@ async fn brain_status(app: State<'_, Arc<App>>, retry: bool) -> Result<BrainStat
     .map_err(|_| ())
 }
 
+// The credential store may wait for the user to unlock it, so no command that
+// reads it runs on the main thread: `(async)` moves it off.
+
 /// Names only: whether each key is set. A stored key is never sent back.
-#[tauri::command]
+#[tauri::command(async)]
 fn key_status(app: State<'_, Arc<App>>) -> Result<std::collections::BTreeMap<String, bool>, String> {
     app.keys.status()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn key_set(handle: AppHandle, app: State<'_, Arc<App>>, name: String, value: String) -> Result<(), String> {
     app.keys.set(&name, &value)?;
     // The brain reads its keys once, at start.
@@ -341,7 +404,7 @@ fn key_set(handle: AppHandle, app: State<'_, Arc<App>>, name: String, value: Str
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn key_remove(handle: AppHandle, app: State<'_, Arc<App>>, name: String) -> Result<(), String> {
     app.keys.remove(&name)?;
     restart_brain(&handle, &app);
@@ -371,13 +434,23 @@ pub(crate) fn resource_dir() -> Option<std::path::PathBuf> {
 }
 
 /// Stop the brain this app started and start it again with the keys and
-/// settings of now, in the background. Requests wait for it (`ask`).
+/// settings of now, in the background. Requests wait for it (`ask`); a task
+/// that runs now ends first, on the brain it started with.
 pub(crate) fn restart_brain(handle: &AppHandle, app: &Arc<App>) {
+    start_brain(handle, app, true);
+}
+
+fn start_brain(handle: &AppHandle, app: &Arc<App>, again: bool) {
     let starting = Starting::new(app);
     let _ = handle.emit_to(POPOVER, "brain-status", BrainStatus::Checking);
     let (handle, app) = (handle.clone(), app.clone());
     std::thread::spawn(move || {
-        app.brain.lock().unwrap().shutdown();
+        while app.bridge.busy() {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if again {
+            app.brain.lock().unwrap().shutdown();
+        }
         let status = ensure_brain(&app, true);
         drop(starting);
         // A newer restart reports for this one.
@@ -526,6 +599,7 @@ fn main() {
             boot,
             ask,
             stop_task,
+            ask_cancel,
             list_tasks,
             brain_status,
             key_status,
@@ -613,6 +687,8 @@ fn main() {
                 flow: Mutex::new(None),
                 starting: AtomicUsize::new(0),
                 foreign_brain: AtomicBool::new(false),
+                cancelled: AtomicU64::new(0),
+                changing: Mutex::new(()),
                 blurred: Mutex::new(None),
             });
             tauri_app.manage(state.clone());

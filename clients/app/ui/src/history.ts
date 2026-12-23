@@ -1,9 +1,10 @@
-import { lang } from './i18n'
+import { appLabel } from './apps'
+import { lang, t } from './i18n'
 import type { HistoryEntry, TaskInfo } from './types'
 
 export function filterEntries(entries: HistoryEntry[], query: string): HistoryEntry[] {
   const q = query.trim().toLowerCase()
-  return q ? entries.filter((e) => e.text.toLowerCase().includes(q)) : entries
+  return q ? entries.filter((e) => [e.text || t('history.voice'), t('tasks.state.' + e.state), e.app ? appLabel(e.app) : ''].some((x) => x.toLowerCase().includes(q))) : entries
 }
 
 const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
@@ -37,12 +38,12 @@ export function clock(ms: number): string {
 /** The stored tasks, oldest first, with this run's live tasks on top of their stored copies. */
 export function thread(stored: HistoryEntry[], live: (TaskInfo & { started_ms: number })[], run: number): HistoryEntry[] {
   const all = [...stored].reverse()
-  for (const t of live) {
-    const uid = `${run}-${t.id}`
+  for (const x of live) {
+    const uid = `${run}-${x.id}`
     const i = all.findIndex((e) => e.uid === uid)
     const entry: HistoryEntry = {
-      uid, text: t.text, mode: t.mode, app: t.app ?? null, state: t.state, lines: t.lines, error: t.error,
-      started_ms: i >= 0 ? all[i]!.started_ms : t.started_ms,
+      uid, text: x.text, mode: x.mode, app: x.app ?? null, state: x.state, lines: x.lines, error: x.error,
+      started_ms: i >= 0 ? all[i]!.started_ms : x.started_ms,
     }
     if (i >= 0) all[i] = entry
     else all.push(entry)
