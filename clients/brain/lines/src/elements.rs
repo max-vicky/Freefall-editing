@@ -243,6 +243,13 @@ pub fn parse_table(data: &Map<String, Value>) -> Result<ElementTable, &'static s
         {
             el.insert("layer".into(), Value::String(layer.clone()));
         }
+        match e.get("source") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(source)) if source == "ax" || source == "text" => {
+                el.insert("source".into(), Value::String(source.clone()));
+            }
+            Some(_) => return Err("invalid element source"),
+        }
         out.push((n, el));
         if out.len() >= MAX_ELEMENTS {
             break;
@@ -344,6 +351,17 @@ mod tests {
         );
         assert_eq!(t.lines("norm1000", 1), vec!["#1 button \"Send\" @75,67".to_string()]);
         assert_eq!(t.state_text(40), "button \"Send\"; textfield = \"a b\"");
+    }
+
+    #[test]
+    fn text_recognition_source_is_kept_and_unknown_sources_are_refused() {
+        let mut row =
+            json!({"n": 1, "role": "text", "label": "Export", "source": "text", "x": 10, "y": 10, "w": 40, "h": 20});
+        let d = obj(json!({"table": "t", "frame_seq": 1, "frame": [400, 300], "elements": [row]}));
+        assert_eq!(parse_table(&d).unwrap().get(1).unwrap()["source"], "text");
+        row["source"] = json!("ocr");
+        let bad = obj(json!({"table": "t", "frame_seq": 1, "frame": [400, 300], "elements": [row]}));
+        assert_eq!(parse_table(&bad), Err("invalid element source"));
     }
 
     #[test]

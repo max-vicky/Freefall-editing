@@ -7,9 +7,9 @@
 //! no window means no frame (never a fallback to the full display).
 //!
 //! Accessibility reads are always limited to the bound target: element tables
-//! never hold another process's elements, and secure (password) fields and
-//! everything under them are never listed. The OS crates normalize roles
-//! (UI Automation control types, AT-SPI roles) before calling in here.
+//! never hold another process's elements, and secure (password) fields are
+//! listed by role and frame only; nothing under them is listed. The OS crates
+//! normalize roles (UI Automation control types, AT-SPI roles) before calling in here.
 
 use crate::protocol::{AxElement, DisplayInfo};
 
@@ -513,6 +513,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
                     id: n.id.clone(),
                     value: n.value.clone(),
                     enabled: (!n.enabled).then_some(false),
+                    source: None,
                     dialog,
                     x: n.rect[0],
                     y: n.rect[1],
