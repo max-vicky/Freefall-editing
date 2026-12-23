@@ -341,6 +341,7 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    var promptHistory = PromptHistory()
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
@@ -1035,6 +1036,18 @@ final class AppState: ObservableObject {
         s.events.log = { NSLog("Freefall: %@", $0) }
     }
 
+    /// Only plain arrows browse. Let the editor handle selection and IME candidates.
+    func recallPrompt(key: UInt16, modifiers: NSEvent.ModifierFlags, composing: Bool) -> Bool {
+        guard !composing, modifiers.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
+        let text: String?
+        if key == Keys.codes["up"] { text = promptHistory.older(from: draft) }
+        else if key == Keys.codes["down"] { text = promptHistory.newer() }
+        else { return false }
+        guard let text else { return false }
+        draft = text
+        return true
+    }
+
     /// `replay`: History's "Replay in Dry-run". The title may have been written
     /// by the model or the Live model, so the brain starts it as a model task
     /// (origin "model") and it never becomes a remembered task or preference.
@@ -1053,6 +1066,7 @@ final class AppState: ObservableObject {
             pendingText.append(PendingText(text: t, replay: replay))
             if status != .connecting { connect() }
         }
+        if replay { promptHistory.reset() } else { promptHistory.record(t) }
         draft = ""
     }
 
@@ -1494,6 +1508,7 @@ final class AppState: ObservableObject {
     }
 
     func clearMemory() {
+        promptHistory = PromptHistory()
         try? memory.clear()
         sendMemory()
         objectWillChange.send()
