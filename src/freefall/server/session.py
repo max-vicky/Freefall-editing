@@ -456,15 +456,21 @@ class Session:
         # Confirmations are answered on the Mac only: no id or approved endpoint leaves.
         confirms = [
             {
-                "summary": info.get("summary", ""),
+                "summary": scrub_typed(info.get("summary", "")),
                 "expires_in": max(0, round(info.get("expires_at", 0.0) - loop.time())),
             }
             for info in self.pending_confirms.values()
         ]
+        tasks = []
+        for t in self.tasks.list():
+            d = self.describe(t)
+            d["title"] = scrub_typed(d["title"])
+            d["notes"] = [scrub_typed(n) for n in d["notes"]]
+            tasks.append(d)
         return {
-            "label": self.status,
+            "label": scrub_typed(self.status),
             "mode": self.mode,
-            "tasks": [self.describe(t) for t in self.tasks.list()],
+            "tasks": tasks,
             "confirmations": confirms,
         }
 
