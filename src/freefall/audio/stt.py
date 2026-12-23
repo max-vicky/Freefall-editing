@@ -32,6 +32,7 @@ import httpx
 
 from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
+from ..providers.gemini import default_thinking, output_budget
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
 
 LOCAL_VENDOR = "whisper-local"
@@ -170,6 +171,10 @@ class GeminiTranscription:
         self.base_url = base_url
         self.language = normalize_language(language)
         self.last_ms = 0.0
+        # Transcription is a control loop too: a model that thinks can burn the
+        # whole output budget on thinking and return no text (MAX_TOKENS), so
+        # pin the level and size the budget exactly like the planner does.
+        self.thinking = default_thinking(self.model)
 
     @property
     def prompt(self) -> str:
@@ -185,6 +190,9 @@ class GeminiTranscription:
         if self.key_missing:
             raise MissingSTTKey(self.name)
         audio_b64 = base64.b64encode(pcm_to_wav(pcm, rate)).decode("ascii")
+        gen: dict = {"temperature": 0.0, "maxOutputTokens": output_budget(256, self.thinking)}
+        if self.thinking:
+            gen["thinkingConfig"] = dict(self.thinking)
         payload = {
             "contents": [
                 {
@@ -195,7 +203,7 @@ class GeminiTranscription:
                     ],
                 }
             ],
-            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
+            "generationConfig": gen,
         }
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
