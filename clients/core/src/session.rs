@@ -366,7 +366,10 @@ impl<T: Transport> Client<T> {
         };
         if self.cfg.hide_password_managers {
             // Read before the grab; the backend reads again after it (CapturePlan::hidden_after_grab).
-            plan.hide = privacy::hidden_rects(&self.b.capture.password_manager_windows(), plan.region);
+            plan.hide = privacy::hidden_rects(
+                &self.b.capture.password_manager_windows_for(plan.target_pid),
+                plan.region,
+            );
             plan.hide_password_managers = true;
         }
         // Commands run in this same loop, so every input acknowledged so far
