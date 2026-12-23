@@ -47,6 +47,10 @@ def read_status(path: Path) -> dict | None:
     needed = {"checked_at": str, "screen_recording": bool, "accessibility": bool, "microphone": str}
     if any(not isinstance(data.get(k), t) for k, t in needed.items()):
         return None
+    # Older status files predate input_monitoring; absence means unknown/ok,
+    # never a missing grant. A present value must still be a bool.
+    if "input_monitoring" in data and not isinstance(data["input_monitoring"], bool):
+        return None
     return data
 
 
@@ -87,6 +91,7 @@ def report(status: dict | None, app: Path | None, now: float | None = None) -> t
     lines = [f"Freefall.app's own permissions (recorded by the app {_age(status['checked_at'], now)}, {where}):"]
     lines.append(f"  {'Screen Recording':<17} {'ok' if status['screen_recording'] else 'MISSING'}")
     lines.append(f"  {'Accessibility':<17} {'ok' if status['accessibility'] else 'MISSING'}")
+    lines.append(f"  {'Input Monitoring':<17} {'ok' if status.get('input_monitoring', True) else 'MISSING'}")
     lines.append(f"  {'Microphone':<17} {MIC_WORDS.get(status['microphone'], status['microphone'])}")
     talk = status.get("talk_shortcut_problem")
     lines.append(f"  {'Talk shortcut':<17} {'ok' if not talk else 'NOT WORKING: ' + str(talk)}")
@@ -108,6 +113,12 @@ def report(status: dict | None, app: Path | None, now: float | None = None) -> t
         fixes.append(
             f"Freefall.app cannot hear you: the microphone is off for Freefall. Open {SETTINGS} > Microphone and "
             "turn on Freefall, or type your request instead."
+        )
+    if not status.get("input_monitoring", True):
+        fixes.append(
+            "Freefall.app cannot notice when you take over in Drive or Live: Input Monitoring is off for Freefall. "
+            f"Open {SETTINGS} > Input Monitoring, turn on Freefall (not this terminal), then quit and reopen "
+            "Freefall. Background and Dry-run do not need it."
         )
     if talk:
         fixes.append(

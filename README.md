@@ -67,7 +67,7 @@ open app/build/Freefall.app
 
 Once is enough. The one-line installer skips this step: it checks the download against the release's `SHA256SUMS` first and only then clears the quarantine flag on Freefall.app.
 
-The app starts its own brain. Before you pick anything, **See it work first** on the first page runs "scroll down" as a dry run: no model, no key, no permission; nothing is captured and nothing leaves your Mac. Onboarding then asks for three permissions, lets you pick a model and paste its key (saved in your login Keychain), tells you plainly what it will send and to whom (see [What leaves your computer](#what-leaves-your-computer)), then runs a **dry run**: Freefall plans steps on your real screen and shows where it would act, and clicks nothing. No key yet? Pick **Demo**, a scripted model that needs no key and no network.
+The app starts its own brain. Before you pick anything, **See it work first** on the first page runs "scroll down" as a dry run: no model, no key, no permission; nothing is captured and nothing leaves your Mac. Onboarding then walks through each permission (Accessibility, Screen Recording, Microphone, and Input Monitoring, which Drive and Live in Drive mode need), lets you pick a model and paste its key (saved in your login Keychain), tells you plainly what it will send and to whom (see [What leaves your computer](#what-leaves-your-computer)), then runs a **dry run**: Freefall plans steps on your real screen and shows where it would act, and clicks nothing. No key yet? Pick **Demo**, a scripted model that needs no key and no network.
 
 ### Install with an AI agent
 
@@ -85,7 +85,7 @@ Steps for you, in the Freefall window that opens:
 
 1. Pick a model and paste its key, or pick **Demo** (no key) or **Local** (Ollama on this Mac).
 2. Read what is sent and to whom, and accept.
-3. Turn on **Freefall** under System Settings > Privacy & Security > Screen & System Audio Recording, then Accessibility (on macOS 27.3 and later this page is called System & App Protection Override), then Microphone. After Screen Recording, choose **Quit & Reopen**.
+3. Turn on **Freefall** under System Settings > Privacy & Security > Screen & System Audio Recording, then Accessibility (on macOS 27.3 and later this page is called System & App Protection Override), then Microphone and Input Monitoring (Input Monitoring is only needed for Drive, and Live in Drive mode). After Screen Recording, choose **Quit & Reopen**.
 4. Hold the talk shortcut (⌃Space by default) and speak, or click the menu bar icon and type.
 
 Then the agent checks what Freefall.app itself is missing:
@@ -296,7 +296,7 @@ The on-device Canary model uses this setting for English (`en`), French (`fr`), 
 | Screen Recording | frames for the model |
 | Accessibility | pressing buttons, focusing fields and inserting text; posting input; noticing when you touch the mouse or keyboard |
 | Microphone | push to talk, open only while the talk shortcut (⌃Space by default) is held |
-| Input Monitoring | only if macOS refuses the listen-only input tap without it |
+| Input Monitoring | let Freefall notice when you take over; required for Drive and Live in Drive mode, never for Background or Dry-run |
 
 If screen capture cannot start, the overlay says why. Check Screen Recording for Freefall under System Settings > Privacy & Security; after granting it, quit and reopen Freefall, since macOS applies the permission only to a new launch. In Private mode, select an app and keep its window visible on the current desktop, then reconnect. Private mode never falls back to sharing your whole display.
 
@@ -343,6 +343,8 @@ Swift tests run offline (no capture, no microphone, no posted input; one test st
 ```bash
 cd app && ./scripts/test.sh                # use this rather than plain `swift test` with only the Command Line Tools
 ```
+
+CI runs the Swift suite on `macos-14` (Apple Silicon arm64), and [the M1 manual checklist](docs/m1-manual-checklist.md) covers the real-brain Drive/Live path from issue #2862.
 
 ## Use it from other agents (MCP)
 

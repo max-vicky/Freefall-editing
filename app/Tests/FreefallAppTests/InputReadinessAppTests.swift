@@ -107,3 +107,21 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     #expect(s.checkReadiness(for: .typed) == nil)
     #expect(recorded().count == 1)
 }
+
+/// Missing Input Monitoring only gates Drive (and Live running in Drive
+/// mode): Background and Dry-run typed/spoken requests still go through (#2862).
+@MainActor @Test func missingInputMonitoringOnlyBlocksDriveRequests() {
+    let p = InputReadiness.Permissions(screenRecording: true, accessibility: true, microphone: .allowed,
+                                       inputMonitoring: false)
+    let (s, _) = readinessState(p)
+    s.mode = .background
+    #expect(s.checkReadiness(for: .typed) == nil)
+    #expect(s.checkReadiness(for: .spoken) == nil)
+    s.mode = .dryRun
+    #expect(s.checkReadiness(for: .typed) == nil)
+    #expect(s.checkReadiness(for: .spoken) == nil)
+    s.mode = .drive
+    s.driveConsent = true
+    #expect(s.checkReadiness(for: .typed)?.id == "input-monitoring")
+    #expect(s.checkReadiness(for: .spoken)?.id == "input-monitoring")
+}

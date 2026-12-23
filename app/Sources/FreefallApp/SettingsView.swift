@@ -287,6 +287,11 @@ struct SettingsView: View {
                 if let note = ControlPermission.note() {
                     Text(note).font(T.callout).foregroundStyle(P.ink2)
                 }
+                permissionRow("Input Monitoring", granted.inputMonitoring) {
+                    PermissionsModel.open("Privacy_ListenEvent")
+                }
+                Text("Needed only for Drive and Live in Drive mode, to notice when you take over.")
+                    .font(T.callout).foregroundStyle(P.ink2)
                 if let stale = InputReadiness.staleGrantNote(granted) {
                     Text(stale).font(T.callout).foregroundStyle(P.ink2)
                 }

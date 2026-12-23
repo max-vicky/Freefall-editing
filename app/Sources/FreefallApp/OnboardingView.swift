@@ -33,7 +33,7 @@ struct OnboardingView: View {
     @Environment(\.onboardingStatic) var isStatic
     @ScaledMetric(relativeTo: .largeTitle) var titleSize: CGFloat = 28
     @ScaledMetric(relativeTo: .title3) var subtitleSize: CGFloat = 15
-    /// Screenshots only: Accessibility, Screen Recording, Microphone as shown.
+    /// Screenshots only: Accessibility, Screen Recording, Microphone and Input Monitoring as shown.
     var previewGrants: [Bool]?
     var finish: () -> Void
 
@@ -55,7 +55,7 @@ struct OnboardingView: View {
     }
 
     var facts: OnboardingFlow.Facts {
-        OnboardingFlow.Facts(consentCovered: state.disclosureAccepted, permissionsGranted: grantedCount == 3)
+        OnboardingFlow.Facts(consentCovered: state.disclosureAccepted, permissionsGranted: grantedCount == Self.permissionInfo.count)
     }
 
     var body: some View {
@@ -284,7 +284,7 @@ struct OnboardingView: View {
 
     var footerNote: String? {
         switch flow.step {
-        case .permissions: return "\(grantedCount) of 3 allowed"
+        case .permissions: return "\(grantedCount) of \(Self.permissionInfo.count) allowed"
         case .practice where !flow.canFinish(facts): return "Agree to what is sent first"
         default: return nil
         }
@@ -299,7 +299,7 @@ struct OnboardingView: View {
         case .agent: return Copy(title: "Pick your agent", subtitle: "It plans every step. Use an account already on this Mac, or set one up.")
         case .share: return Copy(title: "What is sent, and to whom", subtitle: "Nothing leaves your Mac until you agree.")
         case .permissions:
-            return grantedCount == 3
+            return grantedCount == Self.permissionInfo.count
                 ? Copy(title: "All allowed", subtitle: "Freefall can see, hear and act. Nothing more to do here.")
                 : Copy(title: "Let Freefall see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
         case .voice: return Copy(title: "Talk to it", subtitle: "Pick a speech model to keep your voice on this Mac. Answers appear written on screen.")
@@ -380,7 +380,8 @@ struct OnboardingView: View {
     var axGranted: Bool { previewGrants?[0] ?? perms.accessibility }
     var screenGranted: Bool { previewGrants?[1] ?? perms.screen }
     var micGranted: Bool { previewGrants?[2] ?? (mic.status == .authorized) }
-    var grants: [Bool] { [axGranted, screenGranted, micGranted] }
+    var inputGranted: Bool { (previewGrants?.count == 4 ? previewGrants?[3] : nil) ?? perms.inputMonitoring }
+    var grants: [Bool] { [axGranted, screenGranted, micGranted, inputGranted] }
     var grantedCount: Int { grants.filter { $0 }.count }
 
     struct PermissionInfo {
@@ -394,12 +395,14 @@ struct OnboardingView: View {
                        why: "See your screen, so it knows where to click.", pane: "Privacy_ScreenCapture"),
         PermissionInfo(icon: "mic.fill", name: "Microphone",
                        why: "Hear you while you hold the talk keys.", pane: "Privacy_Microphone"),
+        PermissionInfo(icon: "keyboard.fill", name: "Input Monitoring",
+                       why: "Notice when you take over in Drive or Live. Not needed for Background or Dry-run.", pane: "Privacy_ListenEvent"),
     ]
 
     @ViewBuilder var permissionsStep: some View {
         let focus = PermissionFocus.rows(grants)
         VStack(spacing: 10) {
-            ForEach(0..<3, id: \.self) { i in
+            ForEach(0..<Self.permissionInfo.count, id: \.self) { i in
                 if focus[i] == .done {
                     permissionDone(Self.permissionInfo[i])
                 } else {
@@ -407,7 +410,7 @@ struct OnboardingView: View {
                 }
             }
         }
-        if grantedCount < 3 {
+        if grantedCount < Self.permissionInfo.count {
             Text("Not now? Continue, and turn them on later in Settings > Privacy. If macOS asks to quit and reopen, setup comes back here.")
                 .font(.callout).foregroundStyle(OB.ink2).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
         }

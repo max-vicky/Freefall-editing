@@ -66,7 +66,7 @@ func spoken(_ step: OnboardingStep, _ state: AppState) async -> [OBAccessibility
     defer { OBAccessibilityLog.recording = false }
     var install = SpeechInstall()  // no brain is asked in tests
     for m in LocalSpeechModel.all { install.status(line: "\(m.id) missing") }
-    let r = ImageRenderer(content: OnboardingView(state: state, flow: .walked(to: step), previewGrants: [true, false, false],
+    let r = ImageRenderer(content: OnboardingView(state: state, flow: .walked(to: step), previewGrants: [true, false, false, true],
                                                   speechPreview: install)
         .environment(\.onboardingStatic, true))
     r.scale = 0.25  // only the view bodies matter here, not the pixels
@@ -82,7 +82,7 @@ let expectedLabels: [OnboardingStep: [String]] = [
     .share: ["Step 1 of 3: Agent, what is sent", "What is sent, and to whom", "Freefall sends your screen",
              "Share: Whole screen", "Share: Private mode: one app", "Back", "I understand"],
     .permissions: ["Step 2 of 3: Permissions", "Let Freefall see, hear and act", "Accessibility: ", "Screen Recording: ",
-                   "Microphone: ", "Back", "Continue"],
+                   "Microphone: ", "Input Monitoring: ", "Back", "Continue"],
     .voice: ["Step 3 of 3: Voice", "Talk to it", "to talk, in any app", "Speech to text", "Download Parakeet v3",
              "Cloud speech to text", "Also speak replies", "Reply voice: On this Mac", "Reply voice: OpenAI",
              "Play a test reply", "Skip", "Continue"],

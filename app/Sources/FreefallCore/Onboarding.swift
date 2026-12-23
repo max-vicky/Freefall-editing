@@ -9,10 +9,11 @@ import Foundation
 /// Two pages are gates that Skip never passes:
 /// - `share`: the disclosure (what is sent, and to whom). Nothing moves past
 ///   it until the consent covers every company that would receive data.
-/// - `permissions`: Accessibility, Screen Recording, Microphone. Continue works
-///   without a grant, because macOS cannot be forced and each one can be
-///   turned on later. When all three are already allowed it is passed over
-///   (counted as shown): finished setup is never asked again.
+/// - `permissions`: Accessibility, Screen Recording, Microphone and Input
+///   Monitoring (Input Monitoring only blocks Drive and Live in Drive mode).
+///   Continue works without a grant, because macOS cannot be forced and each
+///   one can be turned on later. When all are already allowed it is passed
+///   over (counted as shown): finished setup is never asked again.
 /// The only thing that may send a frame (the dry run on your own screen on
 /// the practice page) comes after both, and needs the consent at that moment.
 public enum OnboardingStep: Int, CaseIterable, Sendable, Comparable {
@@ -82,7 +83,9 @@ public struct OnboardingFlow: Equatable, Sendable {
         /// The accepted consent covers everyone who would receive data now
         /// (`AppState.disclosureAccepted`).
         public var consentCovered: Bool
-        /// Accessibility, Screen Recording and Microphone are all allowed now.
+        /// Accessibility, Screen Recording, Microphone and Input Monitoring
+        /// are all allowed now. Input Monitoring is never required to finish
+        /// onboarding or to run Background/Dry-run requests.
         public var permissionsGranted: Bool
         public init(consentCovered: Bool, permissionsGranted: Bool = false) {
             self.consentCovered = consentCovered
@@ -229,7 +232,8 @@ public struct OnboardingFlow: Equatable, Sendable {
 public enum PermissionFocus: Equatable, Sendable {
     case done, current, waiting
 
-    /// One row per permission, in page order (Accessibility, Screen Recording, Microphone).
+    /// One row per permission, in page order (Accessibility, Screen Recording,
+    /// Microphone, Input Monitoring).
     public static func rows(_ granted: [Bool]) -> [PermissionFocus] {
         let first = granted.firstIndex(of: false)
         return granted.indices.map { i in granted[i] ? .done : (i == first ? .current : .waiting) }

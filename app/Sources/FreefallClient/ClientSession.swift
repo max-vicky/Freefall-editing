@@ -139,6 +139,9 @@ public final class ClientSession {
     }
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
+    /// Installs the listen-only tap; replaceable in tests so the connection
+    /// path never depends on this process's Input Monitoring grant.
+    var installTap: (UserInputTap) -> Bool = { $0.start() }
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
@@ -294,7 +297,7 @@ public final class ClientSession {
             t.onEscape = { [weak self] in
                 DispatchQueue.main.async { self?.escapePressed() }
             }
-            if !t.start() {
+            if !installTap(t) {
                 if config.mode == .drive {
                     events.disconnected("Drive requires Input Monitoring")
                     return

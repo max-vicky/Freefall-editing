@@ -30,13 +30,19 @@ public enum InputReadiness {
         /// the capture stream within `framesSeenWindow`. ScreenCaptureKit
         /// delivers no frame without the grant, so this proves it works.
         public var screenFramesSeen: Bool
+        /// `CGPreflightListenEventAccess()`. Only Drive and Live (which run a
+        /// session in Drive mode) need the listen-only input tap; Background,
+        /// Dry-run and Guide keep working without it. Defaults true so older
+        /// call sites and status files without the field stay unchanged.
+        public var inputMonitoring: Bool
 
         public init(screenRecording: Bool, accessibility: Bool, microphone: Microphone,
-                    screenFramesSeen: Bool = false) {
+                    screenFramesSeen: Bool = false, inputMonitoring: Bool = true) {
             self.screenRecording = screenRecording
             self.accessibility = accessibility
             self.microphone = microphone
             self.screenFramesSeen = screenFramesSeen
+            self.inputMonitoring = inputMonitoring
         }
 
         /// Screen Recording works: macOS says so, or a frame just proved it.
@@ -78,6 +84,7 @@ public enum InputReadiness {
         var off: [String] = []
         if !p.screenRecordingWorks { off.append("Screen Recording") }
         if !p.accessibility { off.append(controlName) }
+        if !p.inputMonitoring { off.append("Input Monitoring") }
         guard !off.isEmpty else { return nil }
         return "Already on for Freefall in System Settings? macOS can keep the entry of an older copy after an "
             + "update or a rebuild. In \(off.joined(separator: " and ")), select Freefall, remove it with -, "
@@ -108,22 +115,40 @@ public enum InputReadiness {
         }
     }
 
+    /// Input Monitoring is only needed for the listen-only takeover tap:
+    /// Drive, and Live while it runs in Drive mode.
+    public static func inputMonitoring() -> Problem {
+        Problem(id: "input-monitoring", short: "Allow Input Monitoring for Freefall",
+                full: "Freefall cannot notice when you take over in Drive or Live: Input Monitoring is off for Freefall. "
+                    + "Open \(settings) > Input Monitoring, turn on Freefall (not your terminal), then quit and reopen "
+                    + "Freefall. If it is already on, remove Freefall with - and add this copy with +. "
+                    + "Background and Dry-run do not need it.")
+    }
+
     /// Every problem for this input, most basic first. Screen Recording and
     /// Accessibility matter in every mode: without Accessibility, frames are
     /// held (password fields cannot be hidden), so the model sees nothing.
-    public static func problems(_ p: Permissions, for input: Input,
+    ///
+    /// `mode` scopes the Input Monitoring requirement: Drive requires the
+    /// tap, while Background, Dry-run, Guide and their spoken requests never
+    /// do. Pass nil for the status file, which lists every grant the app is
+    /// missing so `doctor` can name it regardless of the current mode.
+    public static func problems(_ p: Permissions, for input: Input, mode: InputMode? = nil,
                                 controlName: String = ControlPermission.name()) -> [Problem] {
         var out: [Problem] = []
         if input == .spoken, let mic = microphone(p.microphone) { out.append(mic) }
         if !p.screenRecordingWorks { out.append(screenRecording()) }
         if !p.accessibility { out.append(accessibility(controlName: controlName)) }
+        if !p.inputMonitoring && (mode == nil || mode == .drive) { out.append(inputMonitoring()) }
         return out
     }
 
-    /// The problem that stops this request, nil when it can go.
-    public static func blocking(_ p: Permissions, for input: Input,
+    /// The problem that stops this request, nil when it can go. Defaults to
+    /// Background (the least demanding mode) so a missing-only Input
+    /// Monitoring grant never blocks Background or Dry-run requests.
+    public static func blocking(_ p: Permissions, for input: Input, mode: InputMode = .background,
                                 controlName: String = ControlPermission.name()) -> Problem? {
-        problems(p, for: input, controlName: controlName).first
+        problems(p, for: input, mode: mode, controlName: controlName).first
     }
 
     // MARK: - Status file for `freefall-client doctor`
@@ -143,6 +168,9 @@ public enum InputReadiness {
         public var screenFramesSeen: Bool
         public var accessibility: Bool
         public var microphone: Microphone
+        /// Missing Input Monitoring is listed in `problems` for doctor, but
+        /// only blocks requests in Drive (see `InputReadiness.blocking`).
+        public var inputMonitoring: Bool
         /// "saved", "missing" or "not-needed" for the selected model.
         public var modelKey: String
         public var provider: String
@@ -152,7 +180,8 @@ public enum InputReadiness {
 
         enum CodingKeys: String, CodingKey {
             case version, checkedAt = "checked_at", appPath = "app_path", screenRecording = "screen_recording"
-            case screenFramesSeen = "screen_frames_seen", accessibility, microphone, modelKey = "model_key", provider
+            case screenFramesSeen = "screen_frames_seen", accessibility, microphone
+            case inputMonitoring = "input_monitoring", modelKey = "model_key", provider
             case talkShortcutProblem = "talk_shortcut_problem", problems
         }
 
@@ -164,6 +193,7 @@ public enum InputReadiness {
             screenFramesSeen = p.screenFramesSeen
             accessibility = p.accessibility
             microphone = p.microphone
+            inputMonitoring = p.inputMonitoring
             self.provider = provider
             self.modelKey = modelKey
             self.talkShortcutProblem = talkShortcutProblem
@@ -171,6 +201,24 @@ public enum InputReadiness {
             if modelKey == "missing" { ids.append("model-key") }
             if talkShortcutProblem != nil { ids.append("talk-shortcut") }
             problems = ids
+        }
+
+        /// Older `readiness.json` files predate Input Monitoring: treat it
+        /// as granted so doctor does not invent a missing grant from absence.
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            version = try c.decode(Int.self, forKey: .version)
+            checkedAt = try c.decode(String.self, forKey: .checkedAt)
+            appPath = try c.decode(String.self, forKey: .appPath)
+            screenRecording = try c.decode(Bool.self, forKey: .screenRecording)
+            screenFramesSeen = try c.decodeIfPresent(Bool.self, forKey: .screenFramesSeen) ?? false
+            accessibility = try c.decode(Bool.self, forKey: .accessibility)
+            microphone = try c.decode(Microphone.self, forKey: .microphone)
+            inputMonitoring = try c.decodeIfPresent(Bool.self, forKey: .inputMonitoring) ?? true
+            modelKey = try c.decode(String.self, forKey: .modelKey)
+            provider = try c.decode(String.self, forKey: .provider)
+            talkShortcutProblem = try c.decodeIfPresent(String.self, forKey: .talkShortcutProblem)
+            problems = try c.decode([String].self, forKey: .problems)
         }
     }
 

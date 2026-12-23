@@ -708,7 +708,7 @@ final class AppState: ObservableObject {
         let permissions = currentPermissions()
         recordStatus(permissions)
         guard !quietSessions else { return nil }
-        return InputReadiness.blocking(permissions, for: input)
+        return InputReadiness.blocking(permissions, for: input, mode: effectiveMode)
     }
 
     /// The grants macOS reports, plus whether this session's capture just
@@ -1002,6 +1002,7 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
+            self.brainNote = why
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
@@ -1652,6 +1653,7 @@ extension TaskRecord {
 final class PermissionsModel: ObservableObject {
     @Published var screen = CGPreflightScreenCaptureAccess()
     @Published var accessibility = AXIsProcessTrusted()
+    @Published var inputMonitoring = CGPreflightListenEventAccess()
     // Microphone state lives in MicrophonePermission (FreefallClient/Audio.swift).
     private var timer: Timer?
 
@@ -1667,6 +1669,7 @@ final class PermissionsModel: ObservableObject {
     func refresh() {
         screen = CGPreflightScreenCaptureAccess()
         accessibility = AXIsProcessTrusted()
+        inputMonitoring = CGPreflightListenEventAccess()
     }
     /// This app's grants as `InputReadiness` reads them (no prompt).
     static var current: InputReadiness.Permissions {
@@ -1677,11 +1680,13 @@ final class PermissionsModel: ObservableObject {
         default: .notAsked
         }
         return InputReadiness.Permissions(screenRecording: CGPreflightScreenCaptureAccess(),
-                                          accessibility: AXIsProcessTrusted(), microphone: mic)
+                                          accessibility: AXIsProcessTrusted(), microphone: mic,
+                                          inputMonitoring: CGPreflightListenEventAccess())
     }
-    /// Accessibility, Screen Recording and Microphone are all allowed (no prompt).
+    /// Accessibility, Screen Recording, Input Monitoring and Microphone are
+    /// all allowed (no prompt). Onboarding uses this to pass over its page.
     static var allGranted: Bool {
-        AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
+        AXIsProcessTrusted() && CGPreflightScreenCaptureAccess() && CGPreflightListenEventAccess()
             && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     }
     static func open(_ pane: String) {
@@ -1692,6 +1697,8 @@ final class PermissionsModel: ObservableObject {
                 AVCaptureDevice.requestAccess(for: .audio) { _ in }
                 return
             }
+        case "Privacy_ListenEvent":
+            if !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
         case "Privacy_ScreenCapture":
             if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
         case "Privacy_Accessibility":

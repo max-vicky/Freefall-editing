@@ -95,10 +95,36 @@ def test_no_app_and_no_check_is_cli_only():
 
 
 @pytest.mark.parametrize(
-    "bad", ["not json", json.dumps([1]), json.dumps(status(version=2)), json.dumps(status(accessibility="yes"))]
+    "bad",
+    [
+        "not json",
+        json.dumps([1]),
+        json.dumps(status(version=2)),
+        json.dumps(status(accessibility="yes")),
+        json.dumps(status(input_monitoring="yes")),
+    ],
 )
 def test_unreadable_or_foreign_files_are_ignored(tmp_path, bad):
     assert app_status.read_status(write(tmp_path, bad)) is None
+
+
+def test_input_monitoring_missing_is_a_single_clear_fix():
+    s = status(input_monitoring=False)
+    lines, fixes = app_status.report(s, None, now=NOW)
+    assert any(line.split() == ["Input", "Monitoring", "MISSING"] for line in lines)
+    assert len(fixes) == 1
+    assert "Input Monitoring is off for Freefall" in fixes[0]
+    assert "Background and Dry-run do not need it" in fixes[0]
+    assert "turn on Freefall (not this terminal)" in fixes[0]
+
+
+def test_old_status_without_input_monitoring_stays_readable_as_allowed(tmp_path):
+    old = status()
+    del old["input_monitoring"]
+    assert app_status.read_status(write(tmp_path, old)) == old
+    lines, fixes = app_status.report(old, None, now=NOW)
+    assert fixes == []
+    assert any(line.split() == ["Input", "Monitoring", "ok"] for line in lines)
 
 
 def test_check_reads_the_file_from_home(tmp_path):

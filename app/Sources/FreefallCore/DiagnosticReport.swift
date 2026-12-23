@@ -86,6 +86,7 @@ public enum DiagnosticReport {
         let p = f.permissions
         out.append("Screen Recording: preflight \(onOff(p.screenRecording)), frames seen \(yesNo(p.screenFramesSeen))")
         out.append("Accessibility: \(onOff(p.accessibility))")
+        out.append("Input Monitoring: \(onOff(p.inputMonitoring))")
         out.append("Microphone: \(p.microphone.rawValue)")
         if let t = f.lastTask {
             out.append(String(format: "Last task: %@, %@ mode, %d steps, %.1f s", t.state, t.mode, t.steps, t.seconds))

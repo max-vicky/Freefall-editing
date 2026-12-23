@@ -108,6 +108,7 @@ struct PermissionsArt: View {
             tile("hand.tap.fill", "Act", granted[0])
             tile("rectangle.dashed.badge.record", "See", granted[1])
             tile("mic.fill", "Hear", granted[2])
+            tile("keyboard.fill", "Take over", granted.count > 3 ? granted[3] : true)
         }
         .environment(\.colorScheme, .light)
     }

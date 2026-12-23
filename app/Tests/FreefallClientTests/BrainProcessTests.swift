@@ -348,6 +348,59 @@ import Testing
         #expect(!p.isRunning, "an orphaned brain would keep stale keys and block the port")
         b.stop()
     }
+
+    /// The app's own session against the real Python brain: the upgrade sends
+    /// no browser Origin, the owner token travels only as its proof and comes
+    /// back in session.created, and a client with the wrong token is closed
+    /// with 1008 (reported as unauthorized, not "Not reachable", #2862).
+    @MainActor @Test(.enabled(if: BrainProcessTests.hasVenv))
+    func appSessionProvesOwnerTokenToTheRealBrainAndRefusesAWrongOne() async throws {
+        let b = repoBrain("client-proof")
+        let port = freePort()
+        let requested = try #require(URL(string: "ws://127.0.0.1:\(port)/v1/session"))
+        #expect(b.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo", keys: [:]) == .started,
+                "log: \(b.logTail())")
+        defer { b.stop() }
+        let own = try #require(b.ownerConnection(for: requested))
+
+        var cfg = SessionConfig()
+        cfg.brainURL = own.url
+        cfg.ownerToken = own.token
+        cfg.mode = .dryRun
+        cfg.captureEnabled = false
+        cfg.inputTap = false
+        let s = ClientSession(config: cfg)
+        defer { s.close() }
+        var connected = false
+        var why: String?
+        s.events.connected = { _ in connected = true }
+        s.events.disconnected = { why = $0 }
+        s.start()
+        for _ in 0..<120 where !connected && why == nil {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(connected && why == nil, "why: \(why ?? "none"), log: \(b.logTail())")
+
+        var wrongCfg = SessionConfig()
+        wrongCfg.brainURL = own.url
+        wrongCfg.ownerToken = "wrong-owner-token-" + String(repeating: "0", count: 32)
+        wrongCfg.mode = .dryRun
+        wrongCfg.captureEnabled = false
+        wrongCfg.inputTap = false
+        let wrong = ClientSession(config: wrongCfg)
+        defer { wrong.close() }
+        var wrongConnected = false
+        var wrongWhy: String?
+        wrong.events.connected = { _ in wrongConnected = true }
+        wrong.events.disconnected = { wrongWhy = $0 }
+        wrong.start()
+        for _ in 0..<120 where wrongWhy == nil {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(!wrongConnected)
+        #expect(wrongWhy?.contains("401/403") == true && wrongWhy?.contains("owner token") == true,
+                "why: \(wrongWhy ?? "none")")
+    }
 }
 
 /// Real Keychain round trip on a throwaway service. Opt in with

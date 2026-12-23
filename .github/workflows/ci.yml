@@ -175,7 +175,8 @@ jobs:
 
   swift:
     name: swift
-    runs-on: macos-latest
+    # Apple Silicon (arm64) macOS 14 runner: covers the M1 connection path (#2862).
+    runs-on: macos-14
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

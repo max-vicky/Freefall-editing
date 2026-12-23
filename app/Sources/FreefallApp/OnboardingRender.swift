@@ -13,8 +13,8 @@ enum OnboardingRender {
         let name: String
         let step: OnboardingStep
         var guide: GuidePhase = .idle
-        /// Accessibility, Screen Recording, Microphone; nil = this Mac's real state.
-        var grants: [Bool]? = [true, false, false]
+        /// Accessibility, Screen Recording, Microphone, Input Monitoring; nil = this Mac's real state.
+        var grants: [Bool]? = [true, false, false, true]
         /// The speech installer as shown (no brain is asked).
         var speech: SpeechInstall = OnboardingRender.speech()
         var keyCheck: KeyCheckPhase = .idle
@@ -68,8 +68,9 @@ enum OnboardingRender {
         Shot(name: "1-share", step: .share),
         Shot(name: "1-share-private", step: .share) { s in s.captureMode = .app; s.privateApp = "Safari" },
         Shot(name: "2-permissions", step: .permissions),
-        Shot(name: "2-permissions-none", step: .permissions, grants: [false, false, false]),
-        Shot(name: "2-permissions-all", step: .permissions, grants: [true, true, true]),
+        Shot(name: "2-permissions-none", step: .permissions, grants: [false, false, false, false]),
+        Shot(name: "2-permissions-all", step: .permissions, grants: [true, true, true, true]),
+        Shot(name: "2-permissions-drive-only", step: .permissions, grants: [true, true, true, false]),
         Shot(name: "3-voice", step: .voice),
         Shot(name: "3-voice-downloading", step: .voice,
              speech: speech(ready: ["whisper:small"], downloading: LocalSpeechModel.defaultID, progress: 0.68)),

@@ -81,6 +81,7 @@ struct CompanionRecoveryTests {
         s.events.disconnected("Drive requires Input Monitoring")
         #expect(starts() == 0 && state.reconnectAttempt == 0)
         #expect(state.status == .unreachable("Drive requires Input Monitoring"))
+        #expect(state.brainNote == "Drive requires Input Monitoring")
     }
 
     @Test func aSessionClosedOnPurposeDoesNotRecover() {
