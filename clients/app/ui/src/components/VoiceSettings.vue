@@ -128,7 +128,7 @@ onBeforeUnmount(() => {
     <div class="rowf wraps">
       <span data-testid="talk-key"><Kbd :keys="view.talk_display" /></span>
       <button type="button" class="btn" data-testid="record" :aria-pressed="recording" @click="recording = !recording" @blur="recording = false">{{ t(recording ? 'voice.recording' : 'voice.record') }}</button>
-      <button v-if="s.talk_shortcut !== view.default_talk" type="button" class="btn quiet" data-testid="talk-reset" @click="emit('set', { talk_shortcut: view.default_talk })">{{ t('voice.reset') }}</button>
+      <button v-if="!recording && s.talk_shortcut !== view.default_talk" type="button" class="btn quiet" data-testid="talk-reset" @click="emit('set', { talk_shortcut: view.default_talk })">{{ t('voice.reset') }}</button>
     </div>
     <p v-if="view.hotkey.state === 'failed'" class="err" role="alert">{{ format('talk.failed', { detail: view.hotkey.detail }) }}</p>
     <p v-else-if="view.hotkey.state === 'wayland'" class="mute sm gap-ts">{{ t('talk.wayland') }}</p>
