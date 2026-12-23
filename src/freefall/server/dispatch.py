@@ -223,6 +223,7 @@ class DryRunOnly(ValueError):
 VENDOR_NAMES = {
     "openrouter": "OpenRouter",
     "openai": "OpenAI",
+    "azure": "Azure",
     "anthropic": "Anthropic",
     "gemini": "Gemini",
     "deepseek": "DeepSeek",
