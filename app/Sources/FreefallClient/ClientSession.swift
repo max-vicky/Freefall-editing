@@ -707,7 +707,9 @@ public final class ClientSession {
         if framesHeld != nil { heldFrames(nil, since: 0) }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
-        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
+        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect, picture: f.grid.flatMap {
+            FramePicture(cells: $0, cols: FrameGate.cols, rows: FrameGate.rows, mapping: f.mapping)
+        })
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
@@ -1016,7 +1018,70 @@ public final class ClientSession {
         return min(asked, cap)
     }
 
+    static let unknownFocus = " (the focused element is unknown)"
+
+    /// The plain line behind a confirmation the brain asks for only because it cannot
+    /// name the focus, else nil. `focus_unknown` is the brain's own word for that reason:
+    /// typed text can end in the same words, so the summary alone proves nothing.
+    static func unknownFocusLine(_ r: ConfirmRequest) -> Substring? {
+        guard r.focus_unknown == true, r.summary.hasSuffix(unknownFocus) else { return nil }
+        return r.summary.dropLast(unknownFocus.count)
+    }
+
+    /// `type "..."` with no line break, tab or other escape in it.
+    static func typesPlainText(_ line: Substring) -> Bool {
+        line.count > 7 && line.hasPrefix("type \"") && line.hasSuffix("\"") && !line.contains("\\")
+            && !line.unicodeScalars.contains {
+                [.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+            }
+    }
+
+    /// The app the next key line goes to: in Drive the one in front, else the last one acted on.
+    var keysApp: NSRunningApplication? {
+        if executor.mode == .drive { return Apps.frontmost }
+        return executor.targetPID(at: nil).flatMap { NSRunningApplication(processIdentifier: $0) }
+    }
+
     func confirm(_ r: ConfirmRequest) {
+        // Without an overlay the --confirm policy decides.
+        guard !stopped, overlay != nil, let line = Self.unknownFocusLine(r) else { return askUser(r) }
+        if Self.typesPlainText(line), AXPermission.trusted {
+            recheckFocus(r, app: nil, triesLeft: 9, generation: generation)
+        } else {
+            askUser(r)
+        }
+    }
+
+    /// The brain's focus report can lag behind the click that opened a text box, so ask
+    /// the app itself for up to about 2 s, then the user. The first look waits too: the
+    /// click may not have moved the focus yet. All looks must find the same app. Only an
+    /// ordinary text input counts; a password field reports AXSecureTextField.
+    private func recheckFocus(_ r: ConfirmRequest, app: NSRunningApplication?, triesLeft: Int, generation g: UUID) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self else { return }
+            guard !self.stopped, self.generation == g else { return self.declineStopped(r) }
+            guard triesLeft > 0, let front = self.keysApp, app == nil || app == front else { return self.askUser(r) }
+            // Off the main thread, so an app that hangs cannot stall the overlay or Stop.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let role = AXSearch.focus(of: front)?.role
+                DispatchQueue.main.async {
+                    guard !self.stopped, self.generation == g else { return self.declineStopped(r) }
+                    guard let role, AXNode.textRoles.contains(role) else {
+                        return self.recheckFocus(r, app: front, triesLeft: triesLeft - 1, generation: g)
+                    }
+                    guard self.keysApp == front else { return self.askUser(r) }
+                    self.events.log("confirmation \(r.confirm_id) skipped: a text input has focus")
+                    self.send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: true, automatic: true))
+                }
+            }
+        }
+    }
+
+    private func declineStopped(_ r: ConfirmRequest) {
+        send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: false))
+    }
+
+    private func askUser(_ r: ConfirmRequest) {
         if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
@@ -1244,7 +1309,8 @@ public final class ClientSession {
         // own frame: a screen that changed since is not a reason to fail it
         // (public #938).
         let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
-        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        if !readsItsFrame, let pt = command.point, history.refuses(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+            events.log("cmd \(cmd.cmd_id): refused, the screen changed at \(pt.x), \(pt.y)")
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }

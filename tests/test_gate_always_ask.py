@@ -711,6 +711,36 @@ def test_client_refusal_on_a_password_field_asks_then_resends(monkeypatch, appro
     run(go())
 
 
+def test_an_automatic_yes_never_types_into_a_password_field(monkeypatch):
+    """A client may settle "the focused element is unknown" without the user.
+    That is not the user's yes: the line goes out without `confirmed`, so a
+    password field still refuses it and the brain then asks for real. An
+    automatic yes to that second question is a no."""
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
+    line = 'type "hunter two"'
+
+    async def go():
+        async with _client("macos") as (ws, s):
+            s.confirmations = True
+            work = asyncio.create_task(s.call("act", lines=[line]))
+            q = await until(ws, "confirm.request")
+            assert q["focus_unknown"] is True
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True, automatic=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == line and "confirmed" not in c
+            await send(
+                ws,
+                "computer.command.results",
+                results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="secure_field")],
+            )
+            q = await until(ws, "confirm.request")
+            assert "always asks: credentials" in q["summary"] and q["focus_unknown"] is False
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True, automatic=True)
+            assert "denied" in (await work)[0]
+
+    run(go())
+
+
 # The Freefall lead: Subscribe, Subscribe now, Rent now and Reorder charge
 # money with or without a price shown, so they always ask; the same buttons
 # in the other languages of the offline check.

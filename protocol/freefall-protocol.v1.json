@@ -276,7 +276,8 @@
     "ConfirmReply": {
       "x-events": ["confirm.reply"], "x-direction": "client-to-brain", "x-swift": "ConfirmReply",
       "type": "object", "required": ["confirm_id", "approved"], "additionalProperties": false,
-      "properties": {"confirm_id": {"type": "string"}, "approved": {"type": "boolean"}},
+      "properties": {"confirm_id": {"type": "string"}, "approved": {"type": "boolean"},
+                     "automatic": {"type": "boolean", "description": "Present when the client approved without asking the user, which it may do only for a request with focus_unknown. The line runs, but it is not the user's yes: the command is sent without confirmed, so it never types into a password field."}},
       "examples": [{"confirm_id": "0004", "approved": false}]
     },
     "ClientState": {
@@ -455,7 +456,8 @@
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
-        "countdown_s": {"type": "number"}
+        "countdown_s": {"type": "number"},
+        "focus_unknown": {"type": "boolean", "description": "True when the brain asks only because it cannot name the focused element. Typed text can end in the same words as the summary, so clients read this, never the summary."}
       },
       "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]
     },

@@ -182,6 +182,8 @@ class WireGate(SafetyGate):
         # asks even with confirmations off.
         if verdict.force and verdict.reason != target:
             what += f" ({verdict.reason})"
+        # The one reason a client may settle itself, by looking at the focus.
+        focus_unknown = verdict.reason == "the focused element is unknown" and not self.held
         approved = await s.request(
             key,
             "confirm.request",
@@ -190,8 +192,13 @@ class WireGate(SafetyGate):
             cmd_id=s.cmd_id,
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
+            # Its own field: typed text can end in the same words as the summary.
+            focus_unknown=focus_unknown,
         )
         await s.label("Working")
+        if approved == "automatic":
+            verdict.automatic = True  # not the user's yes: never unlocks a password field
+            return focus_unknown
         return approved is True
 
     async def finalize(self, cmd, v):

@@ -402,9 +402,12 @@ public struct DrawEvent: Codable, Equatable, Sendable {
 public struct ConfirmReply: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var approved: Bool
-    public init(confirmID: String, approved: Bool) {
+    /// True when the client approved without asking the user, else left out.
+    public var automatic: Bool?
+    public init(confirmID: String, approved: Bool, automatic: Bool? = nil) {
         self.confirm_id = confirmID
         self.approved = approved
+        self.automatic = automatic
     }
 }
 
@@ -594,6 +597,8 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var cmd_id: String?
     public var summary: String
     public var countdown_s: Double
+    /// True when the brain asks only because it cannot name the focused element.
+    public var focus_unknown: Bool? = nil
     public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID

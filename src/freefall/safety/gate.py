@@ -2262,6 +2262,9 @@ class Verdict:
     # The user said yes to this line (finalize). Sent to the client as
     # `confirmed`: a client types into a password field only with it.
     confirmed: bool = False
+    # The client settled the confirmation itself (`automatic`), without the
+    # user: the line runs, but nothing may count it as the user's yes.
+    automatic: bool = False
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -2864,8 +2867,9 @@ class SafetyGate:
                 except Exception:
                     ok = False
             if ok:
-                v.action, v.reason = "allow", v.reason + " (confirmed by user)"
-                v.confirmed = True
+                by = "the app" if v.automatic else "user"
+                v.action, v.reason = "allow", f"{v.reason} (confirmed by {by})"
+                v.confirmed = not v.automatic
             else:
                 v.action, v.reason = "deny", v.reason + " (not confirmed)"
         if v.action != "deny":

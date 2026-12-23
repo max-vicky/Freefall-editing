@@ -846,7 +846,10 @@ class Session:
                         self.resolve(current, r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
-                    self.resolve(d["confirm_id"], d["approved"] is True)
+                    yes = d["approved"] is True
+                    self.resolve(
+                        d["confirm_id"], "automatic" if yes and d.get("automatic", False) is not False else yes
+                    )
             case "computer.input.nack":
                 await self.stop()
                 if d.get("scope") == "escape":

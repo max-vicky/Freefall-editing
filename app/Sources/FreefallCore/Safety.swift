@@ -200,6 +200,37 @@ public enum PointerTolerance: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// A coarse brightness grid of one frame: enough to tell whether a spot still looks as it did.
+public struct FramePicture: Equatable, Sendable {
+    public var cells: [UInt8]
+    public var cols: Int
+    public var rows: Int
+    public var mapping: Mapping
+
+    public init?(cells: [UInt8], cols: Int, rows: Int, mapping: Mapping) {
+        guard cols > 0, rows > 0, cells.count == cols * rows else { return nil }
+        self.cells = cells
+        self.cols = cols
+        self.rows = rows
+        self.mapping = mapping
+    }
+
+    /// Do both frames show the same thing within `radius` pixels of `p`? nil when they
+    /// cannot be compared: another size, or another part of the screen.
+    public func looksSame(as other: FramePicture, near p: (x: Int, y: Int), radius: Int, threshold: Int = 6) -> Bool? {
+        guard mapping == other.mapping, cols == other.cols, rows == other.rows else { return nil }
+        func span(_ v: Int, _ count: Int, _ size: Int) -> ClosedRange<Int> {
+            let cell = { (q: Int) in min(count - 1, max(0, q * count / size)) }
+            return cell(v - radius)...cell(v + radius)
+        }
+        return span(p.y, rows, mapping.shotH).allSatisfy { r in
+            span(p.x, cols, mapping.shotW).allSatisfy { c in
+                abs(Int(cells[r * cols + c]) - Int(other.cells[r * cols + c])) <= threshold
+            }
+        }
+    }
+}
+
 /// Stale-target check (PROTOCOL.md "Ordering and freshness"): drop a command
 /// whose frame is older than `staleMs` when the screen changed since.
 public struct FrameHistory: Sendable {
@@ -207,6 +238,7 @@ public struct FrameHistory: Sendable {
         public var seq: UInt32
         public var ts: Double
         public var changedRect: [Int]?
+        public var picture: FramePicture?
     }
 
     public var staleMs: Double
@@ -218,22 +250,47 @@ public struct FrameHistory: Sendable {
         self.capacity = capacity
     }
 
-    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?) {
-        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect))
+    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?, picture: FramePicture? = nil) {
+        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect, picture: picture))
         if entries.count > capacity { entries.removeFirst(entries.count - capacity) }
     }
 
     public var latest: Entry? { entries.last }
 
+    /// How far around a click must look the same, in frame pixels: about a small button.
+    static let spotRadius = 12
+    /// The last refused click: where, when, and the newest frame then.
+    private var refused: (x: Int, y: Int, at: Double, seq: UInt32)?
+
+    /// Should this click be refused because its target changed? Once per spot: a click
+    /// there again, chosen from a newer frame, runs. A playing video never looks the same
+    /// twice, and refusing it every time kept a task clicking forever.
+    public mutating func refuses(seq: UInt32?, now: Double, point p: (x: Int, y: Int)) -> Bool {
+        let before = refused
+        refused = nil
+        guard let seq, isStale(seq: seq, now: now, point: p) else { return false }
+        if let b = before, seq >= b.seq, now - b.at < 15, abs(p.x - b.x) <= Self.spotRadius, abs(p.y - b.y) <= Self.spotRadius {
+            return false
+        }
+        refused = (p.x, p.y, now, latest?.seq ?? seq)
+        return true
+    }
+
     /// True when the command written against `seq` should be dropped. `point`
     /// is the command's target in frame pixels; when given, only changes that
-    /// touch a small box around it count.
+    /// touch a small box around it count. With pictures of both frames the spot itself
+    /// decides: a blinking caret, a timer or a redraw that left it as it was is
+    /// no reason to drop a click.
     public func isStale(seq: UInt32?, now: Double, point: (x: Int, y: Int)? = nil, radius: Int = 48) -> Bool {
         guard let seq, let base = entries.first(where: { $0.seq == seq }) else { return false }
         guard (now - base.ts) * 1000 > staleMs else { return false }
         let later = entries.filter { $0.seq > seq }
         guard !later.isEmpty else { return false }
         guard let p = point else { return true }
+        if let then = base.picture, let now = later.last?.picture,
+           let same = then.looksSame(as: now, near: p, radius: Self.spotRadius) {
+            return !same
+        }
         for e in later {
             guard let r = e.changedRect else { return true }  // unknown region: assume it changed
             if r.isEmpty { continue }  // heartbeat: nothing changed since the previous frame
